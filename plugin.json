@@ -2,7 +2,7 @@
   "id": "surfacing",
   "name": "CAMCarve Surfacing",
   "version": "0.1.0",
-  "min_host_version": "0.63.0",
+  "min_host_version": "0.65.0",
   "description": "Face a workpiece flat with a surfacing bit: pick the bit from the design's tools, size the workpiece, set the total depth of cut, and get a raster toolpath — with safe surfacing speeds and feeds as defaults.",
   "capabilities": [
     "commands@0.2",
@@ -24,6 +24,7 @@
       "routing.list",
       "routing.tool.edit",
       "routing.toolpath.delete",
+      "routing.toolpath.paths",
       "routing.toolpath.pocket",
       "routing.toolpath.regenerate",
       "sketch.create",
@@ -100,7 +101,7 @@
             },
             "work_thickness": {
               "title": "Stock thickness",
-              "description": "The workpiece's thickness: the job's material's thickness and the workpiece model's depth: a number in the form's units, a fraction (3/4, 1 1/2) or with its unit (19 mm, 3/4 in)",
+              "description": "The workpiece's thickness: the workpiece model's depth, and the job's material's thickness when the design has no job — a design that holds a job keeps its own thickness, and the run says so. A number in the form's units, a fraction (3/4, 1 1/2) or with its unit (19 mm, 3/4 in)",
               "type": "string",
               "default": "18 mm"
             },

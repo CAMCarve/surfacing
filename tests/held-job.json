@@ -1,0 +1,42 @@
+{
+  "entry": "surfacing",
+  "description": "A design that already holds a job — at a corner away from the origin (50, 30), 25 mm of stock, a 400 x 300 material — and a toolpath that isn't this plugin's (Profile): the run leaves the job alone (its corner, its thickness; the 300 x 200 workpiece fits, so nothing grows), draws the workpiece and the facing at the job's corner, says both differences, and the other toolpath is untouched",
+  "design": "design-held-job.sc",
+  "params": {},
+  "expect": {
+    "reply": {
+      "result": {
+        "toolpaths": ["SF - Facing (1.0 mm deep)"],
+        "passes": 3,
+        "cutting": {
+          "source": "the design's data for MDF",
+          "written": false,
+          "pass_depth": 0.4,
+          "stepover": 0.5,
+          "rpm": 18000,
+          "feed": 1200,
+          "plunge_feed": 400
+        },
+        "workpiece": {
+          "length": 300,
+          "width": 200,
+          "thickness": 25,
+          "depth": 1
+        },
+        "extent": {
+          "min_x": 49.4,
+          "max_x": 350.6,
+          "min_y": 29.4,
+          "max_y": 230.6
+        },
+        "warnings": [
+          "the design's job holds its corner at 50, 30: the run keeps it and draws the workpiece there",
+          "the design's job holds 25 mm of stock: the run keeps it (the workpiece form said 18 mm)"
+        ]
+      }
+    },
+    "model": {
+      "body_count": 1
+    }
+  }
+}

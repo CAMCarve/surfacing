@@ -258,7 +258,10 @@ mod tests {
         assert_eq!(tool["x-solidcraft-choices"], "hook");
         assert!(tool.get("oneOf").is_none() && tool.get("enum").is_none());
         assert_eq!(tool["default"], "none", "a run with no tool picked refuses, saying where to add one");
-        assert_eq!(manifest["min_host_version"], "0.63.0", "the native routing commands need 0.63.0");
+        assert_eq!(
+            manifest["min_host_version"], "0.65.0",
+            "the routing build's own version: no release carries the routing commands yet, so the minimum is pinned to the routing release's version when it ships (review #2's finding 3)"
+        );
     }
 
     #[test]

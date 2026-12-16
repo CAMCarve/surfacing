@@ -84,14 +84,18 @@ pub fn round(v: f64, places: u32) -> f64 {
     (v * k).round() / k
 }
 
-/// How many passes `depth` mm takes at `pass_depth` mm per pass — the host's `pass_count`: the
-/// last pass shallower than the rest. None when it would need more than [`MAX_PASSES`] passes
-/// (the host refuses a toolpath that many), so the caller refuses with the number that fits.
+/// How many passes `depth` mm takes at `pass_depth` mm per pass — the host's `pass_depths`
+/// (`solidcore-toolpath`'s `depth`): the depth split into equal passes, each at most
+/// `pass_depth`, the deepest an even split into whole passes. The `1e-9` is the host's: it keeps
+/// an exact multiple from tipping a whole number of passes into one more on a rounding error
+/// (0.9 mm at 0.3 mm per pass is three, not four). None when it would need more than
+/// [`MAX_PASSES`] passes (the host refuses a toolpath that many), so the caller refuses with the
+/// number that fits.
 pub fn pass_count(depth: f64, pass_depth: f64) -> Option<u32> {
     if !(depth.is_finite() && pass_depth.is_finite()) || depth <= 0.0 || pass_depth <= 0.0 {
         return None;
     }
-    let n = (depth / pass_depth).ceil() as u64;
+    let n = (depth / pass_depth - 1e-9).ceil().max(1.0) as u64;
     (n <= MAX_PASSES as u64).then_some(n as u32)
 }
 
@@ -139,7 +143,13 @@ mod tests {
     fn the_pass_count_is_the_ceil_and_refuses_beyond_the_host_limit() {
         assert_eq!(pass_count(1.0, 0.508), Some(2), "1 mm at 0.508: two passes");
         assert_eq!(pass_count(1.0, 1.0), Some(1));
-        assert_eq!(pass_count(0.5, 0.508), Some(1), "the last pass may be shallower");
+        assert_eq!(pass_count(0.5, 0.508), Some(1), "a depth below one pass is one pass");
+        // The host's exact-multiple tolerance: an exact multiple stays exact (the host's formula
+        // carries the same 1e-9), and a rounding-error overshoot does not tip it up (review #2's
+        // finding 4: 0.9 at 0.3 is three passes, as the host cuts them).
+        assert_eq!(pass_count(1.0, 0.5), Some(2), "an exact multiple: two, not three");
+        assert_eq!(pass_count(0.9, 0.3), Some(3), "0.9/0.3 rounds over 3; the host cuts three");
+        assert_eq!(pass_count(0.6, 0.3), Some(2));
         assert_eq!(pass_count(1.0, 0.001), Some(1_000), "exactly the limit");
         assert_eq!(pass_count(1.001, 0.001), None, "one more pass than the host takes");
         assert_eq!(pass_count(0.0, 1.0), None);

@@ -13,6 +13,7 @@
         "cutting": {
           "source": "safe surfacing defaults, written to 1/8 in end mill",
           "written": true,
+          "note": "the safe defaults are now 1/8 in end mill's cutting data for MDF: any toolpath cutting 1/8 in end mill on MDF reads them",
           "pass_depth": 0.3,
           "stepover": 0.5,
           "rpm": 24000,

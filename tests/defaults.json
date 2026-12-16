@@ -1,6 +1,6 @@
 {
   "entry": "surfacing",
-  "description": "The defaults: the design's widest flat tool (the 1 in surfacing bit), its MDF cutting data (0.6 mm per pass), a 300 x 200 x 18 workpiece and 1 mm off — two passes, the design's numbers kept",
+  "description": "The defaults: the design's widest flat tool (the 1 in surfacing bit), its MDF cutting data (0.6 mm per pass), a 300 x 200 x 18 workpiece and 1 mm off — two passes, the design's numbers kept, and the facing's cutting moves measured 2.54 mm past the workpiece's edges (the boundary overhangs by the radius plus a tenth of the diameter)",
   "design": "design-with-tools.sc",
   "params": {},
   "expect": {
@@ -16,6 +16,12 @@
           "rpm": 14000,
           "feed": 2400,
           "plunge_feed": 800
+        },
+        "extent": {
+          "min_x": -2.54,
+          "max_x": 302.54,
+          "min_y": -2.54,
+          "max_y": 202.54
         },
         "warnings": []
       }

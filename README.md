@@ -15,17 +15,35 @@ The plugin adds a **Surfacing** entry to the Routing ribbon and menu. Its dialog
 The run then:
 
 1. draws the workpiece as a sketch at the job's material corner and models it below the face;
-2. sets the job's material to the workpiece's size (never made smaller than the job's own) and
-   the stock's thickness;
+2. sets the job's material: a design with no job gets one at the workpiece's size and thickness;
+   a design that holds a job keeps its corner, thickness and size (the material only grows to fit
+   a workpiece that does not fit) — moving or thinning a held job would move or re-depth every
+   other toolpath in the design — and says what differed from the workpiece form;
 3. writes safe surfacing speeds and feeds onto the bit — **only when the design holds no cutting
    data for it at all**; a bit that holds the design's numbers keeps them, and the run never
-   overwrites the Tool Database;
-4. lays out the facing toolpath: a raster over the whole workpiece, its runs along the long axis,
+   overwrites the Tool Database. What it writes becomes the bit's cutting data for the job's
+   material: any other toolpath cutting that bit on that material reads it too (the reply says so);
+4. lays out the facing toolpath: a raster over the facing boundary, its runs along the long axis,
    ramping in at 3° (a surfacing bit never plunges), and
-5. reports the passes it planned, the cutting data it cut with, and any warnings.
+5. reports the passes it planned, the cutting data it cut with, the extent the toolpath's cutting
+   moves reach, and any warnings.
 
 Everything it draws is named `SF_…`, every toolpath `SF - …`; a re-run deletes the last run's
 first.
+
+## How the facing cuts: the boundary overhangs the workpiece
+
+The facing's boundary is the workpiece offset outward by the bit's radius plus a tenth of its
+diameter — not the workpiece's own edge. The host's pocket insets a boundary by the bit's radius,
+so a boundary at the workpiece's edge would leave every corner standing r²(1 − π/4) proud of the
+cut and — with any zeroing error — a lip along the edges. With the overhang, the toolpath's
+cutting moves reach a tenth of the diameter past the workpiece's edges and the bit's cutting
+edges reach a radius plus that margin past them: the corners and edges are faced whatever the
+zero. The run measures the toolpath's own cutting moves and reports the extent in its reply.
+
+The job's material stays the workpiece's real size, so the bit's overhang reaches outside the
+material and the G-code export notes that the toolpath goes outside it — by design: that note is
+the overhang doing its job, not a fault.
 
 ## The safe surfacing defaults
 
@@ -60,7 +78,15 @@ The design fixtures are saved designs: `tests/design-with-tools.sc` holds a 1" 3
 bit (with MDF cutting data), a 1/8" end mill (with none, as an imported design has it), a 60°
 V-bit and a 3/4" bull nose (with aggressive 1.5 mm/pass data), on a 300 × 200 × 18 MDF job;
 `tests/design-with-prior-run.sc` holds a run's leftovers (the facing toolpath, sketch and model)
-for the re-run case. Regenerate the first with `solidcraft-cli run` on a `routing.tool.add`
-script and `--save`, then empty the 1/8" bit's `cutting` array in the zip's `document.json`.
+for the re-run case; `tests/design-held-job.sc` holds a job at a corner away from the origin, a
+thicker stock than the form's default and a toolpath that isn't this plugin's, for the
+leave-a-held-job-alone case. Regenerate the first with `solidcraft-cli run` on a
+`routing.tool.add` script and `--save`, then empty the 1/8" bit's `cutting` array in the zip's
+`document.json`.
 
-Requires SolidCraft 0.63.0 or newer (the first release with the native routing commands).
+**Not released yet.** The routing commands the plugin runs (`routing.*`) exist only in CAMCarve's
+routing branch of SolidCraft — no release carries them yet (0.63.0 through 0.66.0 shipped
+without). The manifest's `min_host_version` is the routing build's own version (0.65.0) so a
+routing build can install and test it; it gets pinned to the routing release's version when that
+ships, and the plugin stays a draft until then. Until then, package and check it against a
+routing build, as above.

@@ -3,7 +3,20 @@
 //! length, width and thickness and the total depth of cut, and the run draws the workpiece as a
 //! sketch and a model, sets the job's material to it, writes safe surfacing speeds and feeds
 //! onto the bit when the design holds none for the job's material, and lays out a raster pocket
-//! over the whole face — the host's own facing toolpath — reporting the passes it planned.
+//! over the whole face — the host's own facing toolpath — reporting the passes it planned and
+//! the extent its cutting moves reach.
+//!
+//! The facing's boundary is the workpiece offset outward by the bit's radius plus a tenth of
+//! its diameter, because the host's pocket insets a boundary by the bit's radius: at the
+//! workpiece's own edge the corners would stand proud and any zeroing error would leave a lip
+//! (review #2's finding 1). The run measures the toolpath's cutting moves and reports how far
+//! past the workpiece's edges they reach.
+//!
+//! A design that already holds a job keeps it: the run leaves the job's corner, thickness and
+//! size alone (the workpiece only grows the material when it does not fit) and draws the
+//! workpiece at the job's corner, saying what differed (review #2's finding 2). A design with no
+//! job gets one at the origin, at the workpiece's size.
+//!
 //! Everything it draws is named `SF_…`, every toolpath `SF - …`; a re-run deletes the last run's
 //! first. A bit that already holds cutting data keeps it: the run never overwrites the design's
 //! numbers (the owner's rule from CAMCarve/lightbox#3).
@@ -42,7 +55,7 @@ thread_local! {
 
 /// The most host commands a run makes: the count is checked against this before anything is
 /// drawn, so a run that doesn't fit never starts.
-const CALL_BUDGET: usize = 60;
+const CALL_BUDGET: usize = 64;
 
 fn run(cmd: &str, params: &Value) -> Result<Value, PluginError> {
     if CALLS.get() >= CALL_BUDGET {
@@ -74,9 +87,53 @@ fn last_run() -> Result<Vec<String>, PluginError> {
         .unwrap_or_default())
 }
 
-/// The form as the run reads it: the picked tool and the sizes in mm.
-struct Spec {
-    tool: &'static DesignTool,
+/// A failure's reason as a reading: the variant's own message where it carries one.
+fn why(e: &PluginError) -> String {
+    match e {
+        PluginError::CommandFailed(f) => f.reason.clone(),
+        PluginError::InvalidInput(f) | PluginError::InvalidManifest(f) => f.reason.clone(),
+        PluginError::PermissionDenied(s) | PluginError::LimitExceeded(s) | PluginError::Trap(s) | PluginError::Unsupported(s) => s.clone(),
+        PluginError::Cancelled => "cancelled".into(),
+    }
+}
+
+/// The bounding box of a `routing.toolpath.paths` reply's cutting moves (its rapids don't cut):
+/// the extent the run reports, rounded to microns, or None when no cutting move holds one.
+fn measure_extent(paths: &Value) -> Option<Value> {
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    let mut moves = 0;
+    for op in paths["ops"].as_array()?.iter() {
+        for pass in op["passes"].as_array()?.iter() {
+            for m in pass["moves"].as_array()?.iter() {
+                if m["rapid"].as_bool().unwrap_or(false) {
+                    continue;
+                }
+                let Some(to) = m["to"].as_array() else { continue };
+                for (i, v) in to.iter().enumerate().take(2) {
+                    if let Some(v) = v.as_f64() {
+                        lo[i] = lo[i].min(v);
+                        hi[i] = hi[i].max(v);
+                    }
+                }
+                moves += 1;
+            }
+        }
+    }
+    (moves > 0 && lo[0] <= hi[0]).then(|| {
+        json!({
+            "min_x": surfacing::round(lo[0], 3),
+            "max_x": surfacing::round(hi[0], 3),
+            "min_y": surfacing::round(lo[1], 3),
+            "max_y": surfacing::round(hi[1], 3),
+        })
+    })
+}
+
+/// The form as the run reads it: the picked tool and the sizes in mm. The tool borrows the
+/// design's tool list the run read — nothing is leaked or copied out of it.
+struct Spec<'a> {
+    tool: &'a DesignTool,
     inches: bool,
     length: f64,
     width: f64,
@@ -84,8 +141,8 @@ struct Spec {
     depth: f64,
 }
 
-impl Spec {
-    fn from_form(p: &Value, tools: &'static [DesignTool]) -> Result<Spec, PluginError> {
+impl<'a> Spec<'a> {
+    fn from_form(p: &Value, tools: &'a [DesignTool]) -> Result<Spec<'a>, PluginError> {
         let inches = form::text(p, "units").unwrap_or("mm") == "in";
         let k = if inches { 25.4 } else { 1.0 };
         // The picked tool must exist and be flat. With the field missing or blank — a run without
@@ -122,12 +179,10 @@ fn build(p: &Value) -> Result<Value, PluginError> {
     // data is resolved and written by.
     let list = run("routing.list", &json!({}))?;
     let owned: Vec<DesignTool> = routing::design_tools(&list);
-    // The tools live as long as the design does; the spec borrows one.
-    let tools: &'static [DesignTool] = Box::leak(owned.into_boxed_slice());
     let job_read = run("routing.job_setup", &json!({}))?;
     let machine_read = run("routing.machine_setup", &json!({}))?;
     let pair = routing::job_pair(&job_read, &machine_read);
-    let s = Spec::from_form(p, tools)?;
+    let s = Spec::from_form(p, &owned)?;
     // The safe surfacing defaults for this bit, and the cutting data the toolpath will cut with:
     // the design's own entry when it holds one (never overwritten), the safe defaults when it
     // holds none — and then written onto the tool, so the toolpath computes with them.
@@ -193,8 +248,10 @@ fn build(p: &Value) -> Result<Value, PluginError> {
         .map(String::from)
         .collect();
     let last = last_run()?;
-    // Everything the run will ask of SolidCraft, counted before it changes anything.
-    let needed = CALLS.get() + stale.len() + last.len() + 3 + 1 + usize::from(edit.is_some()) + 3;
+    // Everything the run will ask of SolidCraft, counted before it changes anything: the two
+    // sketches (the workpiece and its facing boundary), the job setup's write, the optional tool
+    // edit, the model, the toolpath, its regeneration and the extent measurement.
+    let needed = CALLS.get() + stale.len() + last.len() + 6 + 1 + usize::from(edit.is_some()) + 4;
     if needed > CALL_BUDGET {
         return Err(bad(
             "total_depth",
@@ -207,27 +264,47 @@ fn build(p: &Value) -> Result<Value, PluginError> {
     for name in &last {
         run("timeline.delete", &json!({ "feature": name }))?;
     }
-    // The workpiece: a rectangle at the job's material corner, the face to surface.
+    // A design that holds a job keeps it: its corner, thickness and size are left alone, and the
+    // workpiece is drawn at the job's corner. The warnings say what differed from the form.
+    warnings.extend(routing::job_warnings(s.length, s.width, s.thickness, &job_read));
+    let (anchor_x, anchor_y) = routing::job_corner(&job_read);
+    // The workpiece: a rectangle at the job's material corner, the face to surface, at its real
+    // size — the model the run draws is the workpiece, not the facing's overhang.
     run("sketch.create", &json!({ "plane": "XY", "name": routing::SKETCH }))?;
-    run("sketch.line", &json!({ "points": routing::rect_points(s.length, s.width), "closed": true }))?;
+    run("sketch.line", &json!({ "points": routing::rect_points(anchor_x, anchor_y, s.length, s.width), "closed": true }))?;
     let done = run("sketch.finish", &json!({}))?;
-    let sketch = done["sketch"].as_u64().ok_or_else(|| bad("sketch.finish", "its reply has no sketch id"))?;
-    // The job's material to the workpiece — or the job's own size when that's bigger — and the
-    // safe cutting data onto the bit when the run writes it (before the toolpath, which copies
-    // the tool's data at creation).
-    run("routing.job_setup", &routing::job_setup_call(s.length, s.width, s.thickness, &job_read))?;
+    if done["sketch"].as_u64().is_none() {
+        return Err(bad("sketch.finish", "its reply has no sketch id"));
+    }
+    // The facing boundary: the workpiece offset outward by the bit's radius plus a tenth of its
+    // diameter. The host's pocket insets a boundary by the bit's radius, so a boundary at the
+    // workpiece's own edge would leave the corners — and with any zeroing error, the edges —
+    // uncut (review #2's finding 1).
+    let overhang = routing::facing_overhang(s.tool.diameter);
+    run("sketch.create", &json!({ "plane": "XY", "name": routing::FACING_SKETCH }))?;
+    run("sketch.line", &json!({ "points": routing::facing_points(anchor_x, anchor_y, s.length, s.width, overhang), "closed": true }))?;
+    let done = run("sketch.finish", &json!({}))?;
+    let boundary = done["sketch"].as_u64().ok_or_else(|| bad("sketch.finish", "its reply has no sketch id"))?;
+    // The job's material: grown to fit the workpiece when it does not fit, and otherwise left
+    // alone — and the safe cutting data onto the bit when the run writes it (before the
+    // toolpath, which copies the tool's data at creation).
+    if let Some(call) = routing::job_setup_call(s.length, s.width, s.thickness, &job_read) {
+        run("routing.job_setup", &call)?;
+    }
     if let Some(edit) = &edit {
         run("routing.tool.edit", edit)?;
     }
-    // The workpiece as a model, below the face being surfaced.
+    // The workpiece as a model, below the face being surfaced: the job's own thickness when it
+    // holds one (the run never changes it), the workpiece's when it does not.
+    let thickness = routing::job_thickness(&job_read, s.thickness);
     run(
         "solid.extrude",
-        &json!({ "name": routing::BODY, "sketch": routing::SKETCH, "distance": s.thickness, "direction": "negative", "operation": "new_body", "body_names": [routing::BODY] }),
+        &json!({ "name": routing::BODY, "sketch": routing::SKETCH, "distance": thickness, "direction": "negative", "operation": "new_body", "body_names": [routing::BODY] }),
     )?;
-    // The facing toolpath: a raster over the whole workpiece, its runs along the long axis.
+    // The facing toolpath: a raster over the facing boundary, its runs along the long axis.
     let name = routing::depth_name(&format!("{}Facing", routing::PREFIX), s.depth, s.inches);
     let mut params = routing::pocket_params(&name, &s.tool.name, s.depth, s.length, s.width);
-    params["sources"] = json!([{ "type": "profiles", "sketch": sketch, "loops": [] }]);
+    params["sources"] = json!([{ "type": "profiles", "sketch": boundary, "loops": [] }]);
     run("routing.toolpath.pocket", &params)?;
     // Compute it in place: a toolpath that fails to compute is reported, not fatal.
     let regen = run("routing.toolpath.regenerate", &json!({ "wait": true }))?;
@@ -243,25 +320,51 @@ fn build(p: &Value) -> Result<Value, PluginError> {
             }
         }
     }
+    // The extent the facing's cutting moves reach, measured from the toolpath itself: the bit's
+    // centres run past the workpiece's edges by a tenth of its diameter, so the bit's cutting
+    // edges reach past them by the radius too — corners and edges faced. The G-code export notes
+    // a toolpath that goes outside the material: by design, the bit overhangs the workpiece to
+    // clean its edges. A measurement that fails is reported, not fatal.
+    let extent = match run("routing.toolpath.paths", &json!({ "toolpath": name })) {
+        Ok(paths) => measure_extent(&paths),
+        Err(e) => {
+            warnings.push(format!("the facing's extent could not be measured ({})", why(&e)));
+            None
+        }
+    };
+    let mut cutting = json!({
+        "source": if edit.is_some() { format!("{source}, written to {}", s.tool.name) } else { source },
+        "written": edit.is_some(),
+        "pass_depth": surfacing::round(pass_depth, 3),
+        "stepover": surfacing::round(stepover, 3),
+        "rpm": surfacing::round(rpm, 0),
+        "feed": surfacing::round(feed, 0),
+        "plunge_feed": surfacing::round(plunge_feed, 1),
+    });
+    if edit.is_some() {
+        // Review #2's question 5, said in the run's own reply: the defaults a run writes are the
+        // tool's cutting data from then on — any toolpath cutting this tool on this material
+        // reads them too.
+        cutting["note"] = json!(format!(
+            "the safe defaults are now {}'s cutting data for {}: any toolpath cutting {} on {} reads them",
+            s.tool.name,
+            routing::material_word(&pair),
+            s.tool.name,
+            routing::material_word(&pair)
+        ));
+    }
     let out = json!({
         "toolpaths": [name],
         "passes": passes,
-        "cutting": {
-            "source": if edit.is_some() { format!("{source}, written to {}", s.tool.name) } else { source },
-            "written": edit.is_some(),
-            "pass_depth": surfacing::round(pass_depth, 3),
-            "stepover": surfacing::round(stepover, 3),
-            "rpm": surfacing::round(rpm, 0),
-            "feed": surfacing::round(feed, 0),
-            "plunge_feed": surfacing::round(plunge_feed, 1),
-        },
+        "cutting": cutting,
+        "extent": extent,
         "workpiece": {
             "length": surfacing::round(s.length, 3),
             "width": surfacing::round(s.width, 3),
-            "thickness": surfacing::round(s.thickness, 3),
+            "thickness": surfacing::round(thickness, 3),
             "depth": surfacing::round(s.depth, 3),
         },
-        "sketches": [routing::SKETCH],
+        "sketches": [routing::SKETCH, routing::FACING_SKETCH],
         "bodies": [routing::BODY],
         "warnings": warnings,
     });
@@ -318,10 +421,11 @@ mod tests {
 
     #[test]
     fn the_budget_fits_a_run_with_leftovers() {
-        // Reads (list, job, machine, inspect), the sketch (3), the job setup, the optional tool
-        // edit, the model, the toolpath and the regeneration: twelve of the budget before any
-        // of the last run's leftovers, of which the design may hold up to forty-eight.
-        const RUN_CALLS: usize = 12;
+        // Reads (list, job, machine, inspect), the two sketches (6), the job setup's write, the
+        // optional tool edit, the model, the toolpath, the regeneration and the extent
+        // measurement: sixteen of the budget before any of the last run's leftovers, of which
+        // the design may hold up to forty-eight.
+        const RUN_CALLS: usize = 16;
         const { assert!(RUN_CALLS <= CALL_BUDGET) };
         const { assert!(CALL_BUDGET - RUN_CALLS >= 48) };
     }
