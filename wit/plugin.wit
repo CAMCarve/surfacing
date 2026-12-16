@@ -1,0 +1,74 @@
+package craft:plugin@0.2.0;
+
+// The interfaces below are SolidCraft's crates/craft-plugin/wit/plugin.wit, copied unchanged
+// (Apache-2.0 / MIT OR Apache-2.0, as SolidCraft is), so a component built against this file
+// matches what the host reads from a plugin's imports and exports. The `surfacing` world at the
+// end imports only what the plugin uses, so the install review lists no more.
+
+interface types {
+    type json = string;
+  /// A scalar the host can show, edit and store.
+  variant value {
+    none,
+    flag(bool),
+    integer(s64),
+    number(f64),
+    text(string),
+    /// A reference to a face, edge or body, stable across edits.
+    geometry-ref(string),
+  }
+
+  /// One entry in a panel's data, addressed by a slash path such as
+  /// "/tools/3/dia". Stored values are always mm and degrees.
+  record datum {
+    path: string,
+    value: value,
+  }
+
+  /// Colour roles. Plugins never send RGB.
+  enum color-role { accent, ok, warn, danger, dim, series-1, series-2, series-3, series-4, series-5, series-6, series-7, series-8 }
+    record command-failure { command: string, reason: string }
+    record field-failure { field: string, reason: string }
+    variant plugin-error {
+        permission-denied(string),
+        command-failed(command-failure),
+        limit-exceeded(string),
+        invalid-manifest(field-failure),
+        invalid-input(field-failure),
+        trap(string),
+        cancelled,
+        // The input is valid, but this plugin does not handle it: a file it can open in general
+        // but not this one (no solids, a newer file version, a feature it does not convert), or
+        // an option value it does not offer. The text says what it does not support, in the
+        // user's words. Use `invalid-input` for input that is broken.
+        unsupported(string),
+    }
+}
+// The app's command surface: the same commands, inputs and results its MCP clients get.
+interface commands {
+    use types.{json, plugin-error};
+    run: func(command: string, args: json) -> result<json, plugin-error>;
+}
+// What the plugin exports: its manifest's entries, called by name.
+interface entry {
+    use types.{json, plugin-error};
+    execute: func(entry: string, params: json) -> result<json, plugin-error>;
+}
+
+// Optional, additive capability dialog@0.1 (copied unchanged, as above).
+interface dialog-provider {
+    use types.{json, plugin-error};
+    // Values and reply are JSON objects. The host validates the entire reply before applying it.
+    // A dialog_hook entry receives values and returns per-field visible/enabled/choices/default/value/hint patches.
+    // A file-aware importer receives {values, file} and returns {fields: {declared-field: {title?, description?, default?, enum?/oneOf?}}}.
+    update-fields: func(entry: string, values: json) -> result<json, plugin-error>;
+}
+
+// CAMCarve Surfacing's world: it runs the app's commands on the open design, exports one entry,
+// and a dialog hook that lists the Surfacing bit field's tools from the design's routing tools.
+// No files, storage, forms, folders or UI.
+world surfacing {
+    import commands;
+    export entry;
+    export dialog-provider;
+}

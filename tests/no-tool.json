@@ -1,0 +1,9 @@
+{
+  "entry": "surfacing",
+  "description": "A design with no tools at all: the run refuses — there is no flat bit to face with",
+  "params": {},
+  "expect": {
+    "error": "invalid_input",
+    "message": "no tool to cut with"
+  }
+}

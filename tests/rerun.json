@@ -1,0 +1,22 @@
+{
+  "entry": "surfacing",
+  "description": "A design holding a prior run's leftovers (the SF - Facing toolpath, the SF_Workpiece sketch and the SF Workpiece model): the run deletes them by name first, then makes them all again — the reply is the same as a fresh run's, and the design holds one workpiece and one facing toolpath",
+  "design": "design-with-prior-run.sc",
+  "params": {},
+  "expect": {
+    "reply": {
+      "result": {
+        "toolpaths": ["SF - Facing (1.0 mm deep)"],
+        "passes": 2,
+        "cutting": {
+          "source": "the design's data for MDF",
+          "written": false
+        },
+        "warnings": []
+      }
+    },
+    "model": {
+      "body_count": 1
+    }
+  }
+}

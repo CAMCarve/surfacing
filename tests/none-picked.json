@@ -1,0 +1,12 @@
+{
+  "entry": "surfacing",
+  "description": "None picked on a design that does hold flat tools (the choice a tool-less design offers): the host refuses the value before the plugin runs — it is outside the dialog hook's available choices — and the plugin's own refusal guards a run that bypasses the hook",
+  "design": "design-with-tools.sc",
+  "params": {
+    "tool": "none"
+  },
+  "expect": {
+    "error": "invalid_input",
+    "message": "outside the dialog hook's available choices"
+  }
+}

@@ -1,0 +1,118 @@
+{
+  "id": "surfacing",
+  "name": "CAMCarve Surfacing",
+  "version": "0.1.0",
+  "min_host_version": "0.63.0",
+  "description": "Face a workpiece flat with a surfacing bit: pick the bit from the design's tools, size the workpiece, set the total depth of cut, and get a raster toolpath — with safe surfacing speeds and feeds as defaults.",
+  "capabilities": [
+    "commands@0.2",
+    "dialog@0.1"
+  ],
+  "$defs": {
+    "tool": {
+      "type": "string",
+      "default": "none",
+      "x-solidcraft-choices": "hook"
+    }
+  },
+  "runtime": {
+    "module": "surfacing.wasm",
+    "commands": [
+      "document.inspect",
+      "routing.job_setup",
+      "routing.machine_setup",
+      "routing.list",
+      "routing.tool.edit",
+      "routing.toolpath.delete",
+      "routing.toolpath.pocket",
+      "routing.toolpath.regenerate",
+      "sketch.create",
+      "sketch.finish",
+      "sketch.line",
+      "solid.extrude",
+      "timeline.delete"
+    ],
+    "limits": {
+      "fuel": 100000000000,
+      "memory_mib": 128,
+      "deadline_ms": 30000
+    },
+    "entries": [
+      {
+        "name": "surfacing",
+        "kind": "command",
+        "effect": "edit",
+        "dialog_hook": true,
+        "slots": [
+          {
+            "kind": "ribbon",
+            "name": "Routing",
+            "label": "Surfacing",
+            "model_group": false
+          },
+          {
+            "kind": "menu",
+            "name": "Surfacing"
+          }
+        ],
+        "input_schema": {
+          "type": "object",
+          "description": "Face a workpiece flat: the surfacing bit, the workpiece's size and the total depth of cut",
+          "x-solidcraft-icon": "icons/surfacing.svg",
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
+          "x-solidcraft-preview": false,
+          "properties": {
+            "tool": {
+              "title": "Surfacing bit",
+              "description": "The surfacing bit that faces the workpiece, from the design's routing tools (the ones the Routing tab holds): flat end mills and bull noses are offered, and the line under the field shows the picked tool's size, speeds and feeds the design holds for it. Defaults to the design's widest flat tool. None: the run refuses — add a flat bit in the Routing tab",
+              "$ref": "#/$defs/tool",
+              "x-solidcraft-section": "Surfacing Tool"
+            },
+            "units": {
+              "title": "Units",
+              "description": "Units for the sizes below: a plain number is in these; a written unit (19 mm, 3/4 in) always wins",
+              "x-solidcraft-section": "Workpiece",
+              "type": "string",
+              "default": "mm",
+              "oneOf": [
+                {
+                  "const": "mm",
+                  "title": "Millimetres"
+                },
+                {
+                  "const": "in",
+                  "title": "Inches"
+                }
+              ]
+            },
+            "work_length": {
+              "title": "Workpiece length",
+              "description": "The workpiece's length along X: a number in the form's units, a fraction (3/4, 1 1/2) or with its unit (19 mm, 3/4 in)",
+              "type": "string",
+              "default": "300 mm"
+            },
+            "work_width": {
+              "title": "Workpiece width",
+              "description": "The workpiece's width along Y: a number in the form's units, a fraction (3/4, 1 1/2) or with its unit (19 mm, 3/4 in)",
+              "type": "string",
+              "default": "200 mm"
+            },
+            "work_thickness": {
+              "title": "Stock thickness",
+              "description": "The workpiece's thickness: the job's material's thickness and the workpiece model's depth: a number in the form's units, a fraction (3/4, 1 1/2) or with its unit (19 mm, 3/4 in)",
+              "type": "string",
+              "default": "18 mm"
+            },
+            "total_depth": {
+              "title": "Total depth of cut",
+              "description": "How much the whole face comes down: the toolpath's depth, split into passes by the bit's depth per pass: a number in the form's units, a fraction (3/4, 1 1/2) or with its unit (19 mm, 3/4 in)",
+              "type": "string",
+              "default": "1 mm"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

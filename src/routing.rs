@@ -1,0 +1,368 @@
+//! The run's reading of the design: its tools with the cutting data each holds, the job's
+//! material and machine names, the cutting entry a toolpath will read, and the toolpaths'
+//! parameters. Nothing here calls SolidCraft, so it is unit-tested natively.
+//!
+//! The cutting-data rules mirror the engine's exactly, so what the run says it will cut with is
+//! what the toolpath computes with:
+//!
+//! - `routing.toolpath.pocket` copies the picked tool into the toolpath at creation, with the
+//!   cutting data for the job's material and machine (`tool_for` → `LibTool::cutting_for`: the
+//!   pair's own entry, else that material on any machine, else the tool's first entry, else the
+//!   host's defaults). So `routing.tool.edit` comes before the toolpath is made.
+//! - `routing.tool.edit` writes the cutting entry for the job's material and machine, making one
+//!   from the values the tool reads for them when it has none. With no entries at all — the only
+//!   case this run edits in — that call creates the entry; there is nothing to overwrite.
+
+use crate::bad;
+use crate::craft::plugin::types::PluginError;
+use crate::surfacing::{INCH, SafeCutting, cutting_edit};
+use serde_json::{Value, json};
+
+/// Every toolpath and sketch this plugin makes is named starting with these: a re-run replaces
+/// them all.
+pub const PREFIX: &str = "SF - ";
+pub const SKETCH: &str = "SF_Workpiece";
+pub const BODY: &str = "SF Workpiece";
+
+/// The tool kinds that can face a workpiece flat: the flat-bottomed cutters. A ball nose, V-bit,
+/// drill or laser cannot surface; a bull nose can (its flats cut).
+pub const FLAT: &[&str] = &["end_mill", "bull_nose"];
+
+/// One cutting-data entry a design tool holds, as `routing.list` spells it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CuttingEntry {
+    pub material: String,
+    pub machine: String,
+    pub pass_depth: f64,
+    pub stepover: f64,
+    pub rpm: f64,
+    pub feed: f64,
+    pub plunge_feed: f64,
+}
+
+/// A tool of the design, as the run sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesignTool {
+    pub id: String,
+    pub name: String,
+    /// The kind in the routing commands' words: end_mill, bull_nose…
+    pub kind: String,
+    /// mm.
+    pub diameter: f64,
+    /// Its flutes, 0 when the design holds none.
+    pub flutes: u32,
+    pub angle_deg: f64,
+    /// Its numbers on the machines the design names.
+    pub numbers: Vec<u32>,
+    /// Its cutting data, in the design's order.
+    pub cutting: Vec<CuttingEntry>,
+}
+
+/// The design's tools, as `routing.list` holds them (empty when the design has none: the list
+/// never fails).
+pub fn design_tools(list: &Value) -> Vec<DesignTool> {
+    list["tools"]
+        .as_array()
+        .map(|ts| {
+            ts.iter()
+                .map(|t| DesignTool {
+                    id: t["id"].as_str().unwrap_or_default().to_string(),
+                    name: t["name"].as_str().unwrap_or_default().to_string(),
+                    kind: t["kind"].as_str().unwrap_or_default().to_string(),
+                    diameter: t["diameter"].as_f64().unwrap_or_default(),
+                    flutes: t["flutes"].as_u64().unwrap_or_default() as u32,
+                    angle_deg: t["angle_deg"].as_f64().unwrap_or_default(),
+                    numbers: t["numbers"]
+                        .as_array()
+                        .map(|ns| ns.iter().filter_map(|n| n["number"].as_u64()).map(|n| n as u32).collect())
+                        .unwrap_or_default(),
+                    cutting: t["cutting"]
+                        .as_array()
+                        .map(|cs| {
+                            cs.iter()
+                                .map(|c| CuttingEntry {
+                                    material: c["material"].as_str().unwrap_or_default().to_string(),
+                                    machine: c["machine"].as_str().unwrap_or_default().to_string(),
+                                    pass_depth: c["pass_depth"].as_f64().unwrap_or_default(),
+                                    stepover: c["stepover"].as_f64().unwrap_or_default(),
+                                    rpm: c["rpm"].as_f64().unwrap_or_default(),
+                                    feed: c["feed"].as_f64().unwrap_or_default(),
+                                    plunge_feed: c["plunge_feed"].as_f64().unwrap_or_default(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The job's material and machine names, as the setups beside the Job Setup hold them: None when
+/// the design names none. `job` and `machine` are `routing.job_setup`'s and
+/// `routing.machine_setup`'s read replies.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct JobPair {
+    pub material: Option<String>,
+    pub machine: Option<String>,
+}
+
+pub fn job_pair(job: &Value, machine: &Value) -> JobPair {
+    let name = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    JobPair { material: name(&job["material_name"]), machine: name(&machine["machine_name"]) }
+}
+
+/// The cutting entry a toolpath made now reads for this pair, mirroring `LibTool::cutting_for`
+/// with the pair's names as the engine passes them (unnamed reads as the empty string): the
+/// pair's own entry, else that material on any machine, else the tool's first entry. None only
+/// when the tool holds no cutting data at all — the case the run fills with safe defaults.
+pub fn resolved_cutting<'a>(tool: &'a DesignTool, pair: &JobPair) -> Option<&'a CuttingEntry> {
+    let material = pair.material.as_deref().unwrap_or("");
+    let machine = pair.machine.as_deref().unwrap_or("");
+    let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    tool.cutting
+        .iter()
+        .find(|c| eq(&c.material, material) && eq(&c.machine, machine))
+        .or_else(|| tool.cutting.iter().find(|c| eq(&c.material, material)))
+        .or_else(|| tool.cutting.first())
+}
+
+/// What the run asks `routing.tool.edit` for, or None when the tool already holds cutting data
+/// (the design's numbers govern then, and the run never overwrites them — the owner's rule from
+/// CAMCarve/lightbox#3: a run leaves the Tool Database alone). With no entries at all the engine
+/// makes the job's entry from what it reads for them now, so the edit lands cleanly.
+pub fn cutting_call(tool: &DesignTool, safe: &SafeCutting) -> Option<Value> {
+    tool.cutting.is_empty().then(|| cutting_edit(&tool.name, safe))
+}
+
+/// The tool `key` picks — a design tool's name (any case), its id, or its number on a machine
+/// (`T3`) — checked that it can face flat. An empty key or "none" (the choice a tool-less design
+/// offers, and the manifest's default) refuses with what to do about the design at hand.
+pub fn picked<'a>(tools: &'a [DesignTool], key: &str) -> Result<&'a DesignTool, PluginError> {
+    let key = key.trim();
+    if key.is_empty() || key.eq_ignore_ascii_case("none") {
+        let reason = if tools.iter().any(|t| FLAT.contains(&t.kind.as_str())) {
+            "pick a surfacing bit: the design's flat end mills and bull noses are offered — choose one, or add another in the Routing tab"
+        } else {
+            "the design has no tool to cut with: add a flat end mill or bull nose in the Routing tab"
+        };
+        return Err(bad("tool", reason));
+    }
+    let t = tools
+        .iter()
+        .find(|t| t.name.eq_ignore_ascii_case(key))
+        .or_else(|| tools.iter().find(|t| t.id == key))
+        .or_else(|| tools.iter().find(|t| t.numbers.iter().any(|n| format!("T{n}").eq_ignore_ascii_case(key))))
+        .ok_or_else(|| {
+            let have: Vec<String> = tools.iter().filter(|t| FLAT.contains(&t.kind.as_str())).map(|t| t.name.clone()).collect();
+            let have = if have.is_empty() {
+                "the design has no flat end mill or bull nose".to_string()
+            } else {
+                format!("the design's flat bits: {}", have.join(", "))
+            };
+            bad("tool", format!("there's no tool {key} in the design; {have}"))
+        })?;
+    if !FLAT.contains(&t.kind.as_str()) {
+        return Err(bad("tool", format!("{} is a {}: only a flat end mill or bull nose can face a workpiece", t.name, t.kind.replace('_', " "))));
+    }
+    Ok(t)
+}
+
+/// The widest flat tool: the dialog's default pick (surfacing wants the fewest passes a bit
+/// gives, and the widest is that bit). None when the design holds none.
+pub fn widest_flat(tools: &[DesignTool]) -> Option<&DesignTool> {
+    tools.iter().filter(|t| FLAT.contains(&t.kind.as_str())).max_by(|a, b| a.diameter.partial_cmp(&b.diameter).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// "SF - Facing (1.0 mm deep)": the depth in the form's units, as the lightbox names its
+/// toolpaths in the job's.
+pub fn depth_name(name: &str, depth: f64, inches: bool) -> String {
+    let d = if inches {
+        let v = format!("{:.4}", depth / INCH);
+        format!("{} in", v.trim_end_matches('0'))
+    } else {
+        format!("{depth:.1} mm")
+    };
+    format!("{name} ({d} deep)")
+}
+
+/// The job's material as a reading: "MDF", or "no material named" when the design names none.
+pub fn material_word(pair: &JobPair) -> String {
+    pair.material.clone().unwrap_or_else(|| "no material named".to_string())
+}
+
+/// The workpiece rectangle, as `sketch.line`'s points: the corner at the origin, length along X,
+/// width along Y — the job's material corner at 0, 0, the workpiece at its corner.
+pub fn rect_points(length: f64, width: f64) -> Value {
+    json!([[0.0, 0.0], [length, 0.0], [length, width], [0.0, width]])
+}
+
+/// The facing toolpath's parameters less `sources`: a raster over the whole workpiece, its runs
+/// along the long axis (angle 0: lines run along X, stepping in Y — the research's facing
+/// guidance), ramping in at 3° rather than plunging (a surfacing bit never plunges), no wall
+/// allowance and no finishing pass: facing leaves the walls alone.
+pub fn pocket_params(name: &str, tool: &str, depth: f64, length: f64, width: f64) -> Value {
+    json!({
+        "name": name,
+        "tool": tool,
+        "depth": depth,
+        "style": "raster",
+        "raster_angle_deg": if length >= width { 0.0 } else { 90.0 },
+        "allowance": 0.0,
+        "ramp_angle_deg": 3.0,
+        "final_pass": 0.0,
+    })
+}
+
+/// The Job Setup write: the workpiece's size — or the job's own size when that's bigger, never
+/// made smaller, as the lightbox's rule — its corner at 0, 0, and the stock's thickness. The
+/// job's type, units, datum and Z zero are not given: the design keeps what it holds. `held` is
+/// the `routing.job_setup` read's reply.
+pub fn job_setup_call(length: f64, width: f64, thickness: f64, held: &Value) -> Value {
+    let job = &held["job"];
+    let w = length.max(job["width"].as_f64().unwrap_or(0.0));
+    let h = width.max(job["height"].as_f64().unwrap_or(0.0));
+    json!({ "width": w, "height": h, "thickness": thickness, "x": 0.0, "y": 0.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A design's tools as `routing.list` holds them: the 1" 3-flute surfacing bit (T1) with one
+    /// cutting entry, a 1/8" end mill (T2) with none, and a V-bit that can't surface.
+    fn design() -> Vec<DesignTool> {
+        design_tools(&json!({
+            "tools": [
+                {"id": "id-1", "name": "1 in surfacing bit", "kind": "end_mill", "diameter": 25.4, "angle_deg": 90.0, "flutes": 3,
+                 "numbers": [{"machine": "My router", "number": 1}],
+                 "cutting": [{"material": "MDF", "machine": "My router", "pass_depth": 0.6, "stepover": 0.5, "rpm": 14000.0, "feed": 2400.0, "plunge_feed": 700.0}]},
+                {"id": "id-2", "name": "1/8 in end mill", "kind": "end_mill", "diameter": 3.175, "angle_deg": 90.0, "flutes": 2,
+                 "numbers": [{"machine": "My router", "number": 2}], "cutting": []},
+                {"id": "id-3", "name": "60 deg V-bit", "kind": "v_bit", "diameter": 12.7, "angle_deg": 60.0, "flutes": 2,
+                 "numbers": [{"machine": "My router", "number": 3}], "cutting": []},
+            ]
+        }))
+    }
+
+    #[test]
+    fn the_design_tools_come_with_their_flutes_and_cutting_data() {
+        let t = design();
+        assert_eq!(t[0].flutes, 3);
+        assert_eq!(t[0].cutting.len(), 1);
+        assert_eq!((t[0].cutting[0].material.as_str(), t[0].cutting[0].pass_depth), ("MDF", 0.6));
+        assert!(t[1].cutting.is_empty());
+    }
+
+    #[test]
+    fn a_tool_is_picked_by_name_id_or_number_and_must_be_flat() {
+        let t = design();
+        assert_eq!(picked(&t, "1 in surfacing bit").unwrap().id, "id-1");
+        assert_eq!(picked(&t, "id-2").unwrap().id, "id-2", "by id, as the engine matches it");
+        assert_eq!(picked(&t, "T1").unwrap().id, "id-1", "by its number");
+        assert!(picked(&t, "none").is_err(), "the None choice refuses with the guidance");
+        let e = picked(&t, "none").unwrap_err();
+        assert!(format!("{e:?}").contains("pick a surfacing bit"), "{e:?}");
+        // A design with no flat tool at all says what to add.
+        let e = picked(&design_tools(&json!({"tools": []})), "none").unwrap_err();
+        assert!(format!("{e:?}").contains("no tool to cut with"), "{e:?}");
+        assert!(picked(&t, "").is_err());
+        assert!(picked(&t, "no such tool").is_err());
+        let e = picked(&t, "60 deg V-bit").unwrap_err();
+        assert!(matches!(e, PluginError::InvalidInput(ref f) if f.field == "tool"));
+        // A bull nose surfaces; a ball nose does not.
+        let bulls = design_tools(&json!({"tools": [
+            {"id": "b", "name": "1/2 in bull nose", "kind": "bull_nose", "diameter": 12.7, "angle_deg": 90.0, "flutes": 2, "numbers": [], "cutting": []},
+            {"id": "n", "name": "1/4 in ball nose", "kind": "ball_nose", "diameter": 6.35, "angle_deg": 90.0, "flutes": 2, "numbers": [], "cutting": []},
+        ]}));
+        assert_eq!(picked(&bulls, "1/2 in bull nose").unwrap().id, "b");
+        assert!(picked(&bulls, "1/4 in ball nose").is_err());
+    }
+
+    #[test]
+    fn the_default_pick_is_the_widest_flat_tool() {
+        let t = design();
+        assert_eq!(widest_flat(&t).unwrap().name, "1 in surfacing bit");
+        let bulls = design_tools(&json!({"tools": [
+            {"id": "a", "name": "1/8 in end mill", "kind": "end_mill", "diameter": 3.175, "angle_deg": 90.0, "flutes": 2, "numbers": [], "cutting": []},
+            {"id": "b", "name": "1/2 in bull nose", "kind": "bull_nose", "diameter": 12.7, "angle_deg": 90.0, "flutes": 2, "numbers": [], "cutting": []},
+            {"id": "c", "name": "60 deg V-bit", "kind": "v_bit", "diameter": 25.4, "angle_deg": 60.0, "flutes": 2, "numbers": [], "cutting": []},
+        ]}));
+        assert_eq!(widest_flat(&bulls).unwrap().name, "1/2 in bull nose", "the V-bit is wider but cannot surface");
+        assert!(widest_flat(&design_tools(&json!({"tools": []}))).is_none());
+    }
+
+    #[test]
+    fn the_cutting_entry_resolves_as_the_engine_resolves_it() {
+        let t = design();
+        let pair = |m: Option<&str>, mac: Option<&str>| JobPair { material: m.map(String::from), machine: mac.map(String::from) };
+        // The pair's own entry.
+        let r = resolved_cutting(&t[0], &pair(Some("MDF"), Some("My router"))).unwrap();
+        assert_eq!(r.pass_depth, 0.6);
+        // That material on any machine, then the first entry.
+        let r = resolved_cutting(&t[0], &pair(Some("MDF"), Some("Other"))).unwrap();
+        assert_eq!(r.pass_depth, 0.6, "the material's entry on any machine");
+        let r = resolved_cutting(&t[0], &pair(Some("Hardwood"), None)).unwrap();
+        assert_eq!(r.pass_depth, 0.6, "else the tool's first entry");
+        let r = resolved_cutting(&t[0], &pair(None, None)).unwrap();
+        assert_eq!(r.pass_depth, 0.6, "an unnamed job reads the first entry");
+        // A tool with no cutting data at all: None — the case the run fills.
+        assert!(resolved_cutting(&t[1], &pair(Some("MDF"), Some("My router"))).is_none());
+        // The engine's spelling is case-insensitive.
+        let r = resolved_cutting(&t[0], &pair(Some("mdf"), Some("my router"))).unwrap();
+        assert_eq!(r.pass_depth, 0.6);
+    }
+
+    #[test]
+    fn the_run_edits_only_a_tool_with_no_cutting_data() {
+        let t = design();
+        let safe = crate::surfacing::safe_cutting(3.175, 2);
+        // The 1/8" mill holds none: the edit writes the safe defaults under its name.
+        let e = cutting_call(&t[1], &safe).unwrap();
+        assert_eq!(e["tool"], "1/8 in end mill");
+        assert_eq!(e["pass_depth"], 0.3, "the 1/8\" bit floors at 0.3 mm");
+        // The 1" bit holds MDF data: the run never overwrites the design's numbers.
+        assert!(cutting_call(&t[0], &safe).is_none());
+    }
+
+    #[test]
+    fn the_job_pair_reads_the_setups_names() {
+        let job = json!({"job": null, "material_name": "MDF"});
+        let machine = json!({"machine": null, "machine_name": "My router"});
+        assert_eq!(job_pair(&job, &machine), JobPair { material: Some("MDF".into()), machine: Some("My router".into()) });
+        let none = json!({"job": null, "machine": null});
+        assert_eq!(job_pair(&none, &none), JobPair::default());
+        let blank = json!({"material_name": "  "});
+        assert_eq!(job_pair(&blank, &json!({})), JobPair::default(), "a blank name is no name");
+    }
+
+    #[test]
+    fn the_names_and_parameters_carry_the_form() {
+        assert_eq!(depth_name("SF - Facing", 1.0, false), "SF - Facing (1.0 mm deep)");
+        assert_eq!(depth_name("SF - Facing", 0.0635, true), "SF - Facing (0.0025 in deep)");
+        // The raster runs along the long axis: 0° when X is longer, 90° when Y is.
+        let p = pocket_params("SF - Facing", "1 in surfacing bit", 1.0, 300.0, 200.0);
+        assert_eq!(p["raster_angle_deg"], 0.0);
+        assert_eq!(p["style"], "raster");
+        assert_eq!(p["ramp_angle_deg"], 3.0, "a surfacing bit ramps in, never plunges");
+        let p = pocket_params("SF - Facing", "1 in surfacing bit", 1.0, 200.0, 300.0);
+        assert_eq!(p["raster_angle_deg"], 90.0);
+        assert_eq!(rect_points(300.0, 200.0), json!([[0.0, 0.0], [300.0, 0.0], [300.0, 200.0], [0.0, 200.0]]));
+    }
+
+    #[test]
+    fn the_job_never_makes_the_material_smaller() {
+        // The job already holds a bigger sheet: the workpiece loses to it.
+        let held = json!({"job": {"width": 1220.0, "height": 2440.0}});
+        let j = job_setup_call(300.0, 200.0, 18.0, &held);
+        assert_eq!((j["width"].as_f64().unwrap(), j["height"].as_f64().unwrap()), (1220.0, 2440.0));
+        assert_eq!(j["thickness"].as_f64().unwrap(), 18.0);
+        // A design with no job yet: the workpiece's own size.
+        let j = job_setup_call(300.0, 200.0, 12.0, &json!({"job": null}));
+        assert!((j["width"].as_f64().unwrap() - 300.0).abs() < 1e-9);
+        assert!((j["height"].as_f64().unwrap() - 200.0).abs() < 1e-9);
+        assert_eq!(j["thickness"].as_f64().unwrap(), 12.0);
+        assert_eq!((j["x"].as_f64().unwrap(), j["y"].as_f64().unwrap()), (0.0, 0.0));
+    }
+}
