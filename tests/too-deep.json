@@ -1,10 +1,10 @@
 {
   "entry": "surfacing",
-  "description": "400 mm off at the 1/8\" bit's safe 0.3 mm a pass needs more than the 1,000 passes a toolpath takes: the run refuses, saying so, before it changes anything",
-  "design": "design-with-tools.sc",
+  "description": "600 mm off at the 1\" surfacing bit's safe 0.508 mm a pass needs more than the 1,000 passes a toolpath takes: the run refuses, saying so, before it changes anything",
+  "design": "design-bare-surfacing-bit.sc",
   "params": {
-    "tool": "1/8 in end mill",
-    "total_depth": "400 mm"
+    "tool": "1 in surfacing bit",
+    "total_depth": "600 mm"
   },
   "expect": {
     "error": "invalid_input",

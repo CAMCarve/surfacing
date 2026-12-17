@@ -130,12 +130,30 @@ pub fn resolved_cutting<'a>(tool: &'a DesignTool, pair: &JobPair) -> Option<&'a 
         .or_else(|| tool.cutting.first())
 }
 
-/// What the run asks `routing.tool.edit` for, or None when the tool already holds cutting data
-/// (the design's numbers govern then, and the run never overwrites them — the owner's rule from
-/// CAMCarve/lightbox#3: a run leaves the Tool Database alone). With no entries at all the engine
+/// The words that name a surfacing bit: the run writes its safe defaults only onto a bit whose
+/// name says it is one (the owner, 2026-12-16, CAMCarve/surfacing#1). The host has no surfacing
+/// kind — a surfacing bit is an end mill or bull nose like any other — so the name is the one
+/// thing that tells a surfacing bit from a general tool another toolpath may share.
+const SURFACING_WORDS: &[&str] = &["surfacing", "surface", "spoilboard", "spoil board", "flattening", "flattener", "fly cutter", "flycutter", "slab"];
+
+/// Whether `tool` is a surfacing bit: a flat tool whose name says so ([`SURFACING_WORDS`]).
+pub fn is_surfacing_bit(tool: &DesignTool) -> bool {
+    let name = tool.name.to_lowercase();
+    FLAT.contains(&tool.kind.as_str()) && SURFACING_WORDS.iter().any(|w| name.contains(w))
+}
+
+/// SolidCraft's own cutting data for a tool that holds none (`feature-routing`'s
+/// `Cutting::default`): what a toolpath cuts with when the run leaves a general tool alone.
+pub const HOST_DEFAULTS: SafeCutting = SafeCutting { pass_depth: 1.5, stepover: 0.4, rpm: 18_000.0, feed: 1_000.0, plunge_feed: 300.0 };
+
+/// What the run asks `routing.tool.edit` for, or None when it writes nothing: a tool that already
+/// holds cutting data keeps it (the design's numbers govern, and the run never overwrites them —
+/// the owner's rule from CAMCarve/lightbox#3), and a tool that is not a surfacing bit is left
+/// alone even with none (the owner, 2026-12-16: the defaults are written only onto surfacing
+/// bits, never onto a general tool other toolpaths share). With no entries at all the engine
 /// makes the job's entry from what it reads for them now, so the edit lands cleanly.
 pub fn cutting_call(tool: &DesignTool, safe: &SafeCutting) -> Option<Value> {
-    tool.cutting.is_empty().then(|| cutting_edit(&tool.name, safe))
+    (tool.cutting.is_empty() && is_surfacing_bit(tool)).then(|| cutting_edit(&tool.name, safe))
 }
 
 /// The tool `key` picks — a design tool's name (any case), its id, or its number on a machine
@@ -393,15 +411,41 @@ mod tests {
     }
 
     #[test]
-    fn the_run_edits_only_a_tool_with_no_cutting_data() {
+    fn the_run_edits_only_a_surfacing_bit_with_no_cutting_data() {
         let t = design();
         let safe = crate::surfacing::safe_cutting(3.175, 2);
-        // The 1/8" mill holds none: the edit writes the safe defaults under its name.
-        let e = cutting_call(&t[1], &safe).unwrap();
-        assert_eq!(e["tool"], "1/8 in end mill");
-        assert_eq!(e["pass_depth"], 0.3, "the 1/8\" bit floors at 0.3 mm");
+        // The 1/8" mill holds none, but it is a general tool: the run leaves it alone (the owner,
+        // 2026-12-16).
+        assert!(cutting_call(&t[1], &safe).is_none());
         // The 1" bit holds MDF data: the run never overwrites the design's numbers.
         assert!(cutting_call(&t[0], &safe).is_none());
+        // A surfacing bit with no cutting data gets the safe defaults under its name.
+        let mut bare = t[0].clone();
+        bare.cutting.clear();
+        let safe = crate::surfacing::safe_cutting(25.4, 3);
+        let e = cutting_call(&bare, &safe).unwrap();
+        assert_eq!(e["tool"], "1 in surfacing bit");
+        assert_eq!(e["pass_depth"], 0.508);
+    }
+
+    #[test]
+    fn a_surfacing_bit_is_a_flat_tool_its_name_calls_one() {
+        let tool = |name: &str, kind: &str| DesignTool { name: name.into(), kind: kind.into(), ..design()[0].clone() };
+        for name in [
+            "1 in surfacing bit",
+            "Spoilboard Surfacing Bit 2\"",
+            "2 in spoilboard cutter",
+            "Slab flattening bit",
+            "Fly cutter 3 in",
+            "Amana 45780 SURFACING",
+        ] {
+            assert!(is_surfacing_bit(&tool(name, "end_mill")), "{name}");
+        }
+        assert!(is_surfacing_bit(&tool("1 in surfacing bit", "bull_nose")));
+        for name in ["1/8 in end mill", "3/4 in bull nose", "1/4 in downcut", "Profile mill"] {
+            assert!(!is_surfacing_bit(&tool(name, "end_mill")), "{name}");
+        }
+        assert!(!is_surfacing_bit(&tool("surfacing V-bit", "v_bit")), "only a flat tool surfaces");
     }
 
     #[test]

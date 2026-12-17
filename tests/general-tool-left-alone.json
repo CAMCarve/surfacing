@@ -1,0 +1,31 @@
+{
+  "entry": "surfacing",
+  "description": "A general tool the design holds no cutting data for (a 1/8\" end mill): the run writes nothing onto it (the owner, 2026-12-16: the safe defaults go only onto surfacing bits), the facing cuts at SolidCraft's own defaults, and the run warns with the safe guidance for that bit",
+  "design": "design-with-tools.sc",
+  "params": {
+    "tool": "1/8 in end mill"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "toolpaths": ["SF - Facing (1.0 mm deep)"],
+        "passes": 1,
+        "cutting": {
+          "source": "SolidCraft's defaults (the tool holds no cutting data)",
+          "written": false,
+          "pass_depth": 1.5,
+          "stepover": 0.4,
+          "rpm": 18000,
+          "feed": 1000,
+          "plunge_feed": 300
+        },
+        "warnings": [
+          "1/8 in end mill holds no cutting data and is not a surfacing bit, so the run leaves it alone: the facing cuts at SolidCraft's defaults (1.5 mm a pass, 18000 rpm, feed 1000 mm/min; safe surfacing guidance for this bit: 0.3 mm a pass, 24000 rpm, feed 1680 mm/min). Set its cutting data in the Tool Database (Routing tab), or pick a surfacing bit"
+        ]
+      }
+    },
+    "model": {
+      "body_count": 1
+    }
+  }
+}

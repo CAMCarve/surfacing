@@ -67,7 +67,12 @@ fn describe(t: &DesignTool, u: &Units) -> String {
                 u.len(c.pass_depth)
             ));
         }
-        None => s.push_str(" · no speeds and feeds in the design: the run writes safe surfacing defaults for the job's material"),
+        None if crate::routing::is_surfacing_bit(t) => {
+            s.push_str(" · no speeds and feeds in the design: the run writes safe surfacing defaults for the job's material")
+        }
+        None => {
+            s.push_str(" · no speeds and feeds in the design, and not a surfacing bit: the run leaves it alone, and it cuts at SolidCraft's defaults")
+        }
     }
     s
 }
@@ -243,8 +248,13 @@ mod tests {
             mm["tool"]["hint"], "T1 – 1 in surfacing bit · end mill Ø 25.4 mm · MDF: 14000 rpm, feed 2400 mm/min, plunge 800 mm/min, pass 0.6 mm",
             "a hand-written T1 picks the tool too"
         );
-        // A tool with no cutting data says what the run will do.
+        // A tool with no cutting data says what the run will do: a general tool is left alone,
+        // a surfacing bit gets the safe defaults.
         let bare = fields(&json!({"tool": "1/8 in end mill"}), &design());
+        assert!(bare["tool"]["hint"].as_str().unwrap().ends_with("the run leaves it alone, and it cuts at SolidCraft's defaults"));
+        let mut d = design();
+        d["tools"][0]["cutting"] = json!([]);
+        let bare = fields(&json!({"tool": "1 in surfacing bit"}), &d);
         assert!(bare["tool"]["hint"].as_str().unwrap().ends_with("the run writes safe surfacing defaults for the job's material"));
         let none = fields(&json!({}), &design());
         assert!(none["tool"]["hint"].as_str().unwrap().starts_with("Pick a surfacing bit"));

@@ -7,8 +7,8 @@ The plugin adds a **Surfacing** entry to the Routing ribbon and menu. Its dialog
 - **Surfacing bit** — the bit from the design's routing tools (the ones the Routing tab holds):
   flat end mills and bull noses are offered, each titled with its number, name and size. The
   field defaults to the design's widest flat tool. A tool that holds speeds and feeds for the
-  job's material shows them under the field; one that holds none says the run will write safe
-  surfacing defaults.
+  job's material shows them under the field; one that holds none says what the run will do with
+  it (safe surfacing defaults for a surfacing bit, nothing for a general tool).
 - **Workpiece** — its length, width and thickness, and the **total depth of cut** the whole face
   comes down.
 
@@ -19,10 +19,14 @@ The run then:
    a design that holds a job keeps its corner, thickness and size (the material only grows to fit
    a workpiece that does not fit) — moving or thinning a held job would move or re-depth every
    other toolpath in the design — and says what differed from the workpiece form;
-3. writes safe surfacing speeds and feeds onto the bit — **only when the design holds no cutting
-   data for it at all**; a bit that holds the design's numbers keeps them, and the run never
-   overwrites the Tool Database. What it writes becomes the bit's cutting data for the job's
-   material: any other toolpath cutting that bit on that material reads it too (the reply says so);
+3. writes safe surfacing speeds and feeds onto the bit — **only when it is a surfacing bit and the
+   design holds no cutting data for it at all**; a bit that holds the design's numbers keeps them,
+   and the run never overwrites the Tool Database. What it writes becomes the bit's cutting data
+   for the job's material: any other toolpath cutting that bit on that material reads it too (the
+   reply says so). A general tool with no cutting data (a 1/8" end mill, say) is left alone: the
+   facing cuts at SolidCraft's own defaults, and the run warns with the safe guidance for it.
+   A surfacing bit is a flat end mill or bull nose whose name says so: "surfacing", "surface",
+   "spoilboard", "flattening", "flattener", "fly cutter" or "slab";
 4. lays out the facing toolpath: a raster over the facing boundary, its runs along the long axis,
    ramping in at 3° (a surfacing bit never plunges), and
 5. reports the passes it planned, the cutting data it cut with, the extent the toolpath's cutting
@@ -47,7 +51,7 @@ the overhang doing its job, not a fault.
 
 ## The safe surfacing defaults
 
-When the bit holds no cutting data, the run writes these (and says so in its reply), following
+When a surfacing bit holds no cutting data, the run writes these (and says so in its reply), following
 published guidance for surfacing and insert cutters in wood, gathered 2026-12-16:
 
 | Quantity | Default | Basis |
@@ -58,8 +62,8 @@ published guidance for surfacing and insert cutters in wood, gathered 2026-12-16
 | Feed | chip load `0.05 × √(d/25.4)` mm/tooth (0.035–0.09) × flutes × rpm | 0.08–0.20 mm/tooth in MDF; the tested 1" 3-flute figure ≈ 2,540 mm/min, hardwood −30% — the default stays under both |
 | Plunge | a third of the feed | the guidance's tables, and the host's own defaults |
 
-Flutes: the bit's own count when the design holds one, else 2 (conservative). On Mark's example
-— a 1" 3-flute carbide surfacing bit — that is 0.508 mm per pass, 14,000 rpm, 2,100 mm/min,
+Flutes: the bit's own count when the design holds one, else 2 (conservative). On the owner's
+example — a 1" 3-flute carbide surfacing bit — that is 0.508 mm per pass, 14,000 rpm, 2,100 mm/min,
 700 mm/min plunge: a 1 mm facing takes 2 passes.
 
 A bit that holds the design's cutting data cuts with it — the run only warns when its depth per
@@ -80,7 +84,8 @@ V-bit and a 3/4" bull nose (with aggressive 1.5 mm/pass data), on a 300 × 200 �
 `tests/design-with-prior-run.sc` holds a run's leftovers (the facing toolpath, sketch and model)
 for the re-run case; `tests/design-held-job.sc` holds a job at a corner away from the origin, a
 thicker stock than the form's default and a toolpath that isn't this plugin's, for the
-leave-a-held-job-alone case. Regenerate the first with `solidcraft-cli run` on a
+leave-a-held-job-alone case; `tests/design-bare-surfacing-bit.sc` is the first with only its
+surfacing bit, its `cutting` array emptied, for the write-the-safe-defaults case. Regenerate the first with `solidcraft-cli run` on a
 `routing.tool.add` script and `--save`, then empty the 1/8" bit's `cutting` array in the zip's
 `document.json`.
 

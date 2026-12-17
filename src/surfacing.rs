@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn the_one_inch_three_flute_bit_lands_inside_the_research_bands() {
-        // Mark's example: a 1" 3-flute carbide surfacing bit.
+        // The owner's example: a 1" 3-flute carbide surfacing bit.
         let s = safe_cutting(25.4, 3);
         // 0.015–0.025 in per pass on insert cutters, 0.4–0.6 mm on a 1" bit.
         assert!((s.pass_depth - 0.508).abs() < 1e-9, "{}", s.pass_depth);

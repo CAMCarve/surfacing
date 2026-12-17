@@ -2,7 +2,7 @@
 //! dialog picks the bit from the design's routing tools (the flat ones), takes the workpiece's
 //! length, width and thickness and the total depth of cut, and the run draws the workpiece as a
 //! sketch and a model, sets the job's material to it, writes safe surfacing speeds and feeds
-//! onto the bit when the design holds none for the job's material, and lays out a raster pocket
+//! onto a surfacing bit that holds none (never onto a general tool), and lays out a raster pocket
 //! over the whole face — the host's own facing toolpath — reporting the passes it planned and
 //! the extent its cutting moves reach.
 //!
@@ -184,8 +184,10 @@ fn build(p: &Value) -> Result<Value, PluginError> {
     let pair = routing::job_pair(&job_read, &machine_read);
     let s = Spec::from_form(p, &owned)?;
     // The safe surfacing defaults for this bit, and the cutting data the toolpath will cut with:
-    // the design's own entry when it holds one (never overwritten), the safe defaults when it
-    // holds none — and then written onto the tool, so the toolpath computes with them.
+    // the design's own entry when it holds one (never overwritten); when it holds none, the safe
+    // defaults written onto a surfacing bit, so the toolpath computes with them — and a general
+    // tool left alone, cutting at SolidCraft's own defaults (the owner, 2026-12-16: the defaults
+    // are written only onto surfacing bits).
     let safe = surfacing::safe_cutting(s.tool.diameter, s.tool.flutes);
     let edit = routing::cutting_call(s.tool, &safe);
     let mut warnings: Vec<String> = Vec::new();
@@ -224,7 +226,23 @@ fn build(p: &Value) -> Result<Value, PluginError> {
             }
             (c.pass_depth, c.stepover, c.rpm, c.feed, c.plunge_feed, format!("the design's data for {}", routing::material_word(&pair)))
         }
-        None => (safe.pass_depth, safe.stepover, safe.rpm, safe.feed, safe.plunge_feed, "safe surfacing defaults".to_string()),
+        None if edit.is_some() => (safe.pass_depth, safe.stepover, safe.rpm, safe.feed, safe.plunge_feed, "safe surfacing defaults".to_string()),
+        None => {
+            // A general tool with no cutting data: the run writes nothing onto it, and the
+            // toolpath cuts at SolidCraft's own defaults, as any toolpath with this tool does.
+            let h = routing::HOST_DEFAULTS;
+            warnings.push(format!(
+                "{} holds no cutting data and is not a surfacing bit, so the run leaves it alone: the facing cuts at SolidCraft's defaults ({} mm a pass, {} rpm, feed {} mm/min; safe surfacing guidance for this bit: {} mm a pass, {} rpm, feed {} mm/min). Set its cutting data in the Tool Database (Routing tab), or pick a surfacing bit",
+                s.tool.name,
+                surfacing::round(h.pass_depth, 3),
+                surfacing::round(h.rpm, 0),
+                surfacing::round(h.feed, 0),
+                surfacing::round(safe.pass_depth, 3),
+                surfacing::round(safe.rpm, 0),
+                surfacing::round(safe.feed, 0)
+            ));
+            (h.pass_depth, h.stepover, h.rpm, h.feed, h.plunge_feed, "SolidCraft's defaults (the tool holds no cutting data)".to_string())
+        }
     };
     // The passes the facing takes: the depth split by the depth per pass, as the host splits it.
     let passes = surfacing::pass_count(s.depth, pass_depth).ok_or_else(|| {
