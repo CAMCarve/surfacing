@@ -98,14 +98,16 @@ fn why(e: &PluginError) -> String {
 }
 
 /// The bounding box of a `routing.toolpath.paths` reply's cutting moves (its rapids don't cut):
-/// the extent the run reports, rounded to microns, or None when no cutting move holds one.
+/// the extent the run reports, rounded to microns. An op or pass that holds no moves array is
+/// skipped, not fatal — one malformed entry doesn't drop the rest — and the answer is None when
+/// no cutting move holds one.
 fn measure_extent(paths: &Value) -> Option<Value> {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     let mut moves = 0;
-    for op in paths["ops"].as_array()?.iter() {
-        for pass in op["passes"].as_array()?.iter() {
-            for m in pass["moves"].as_array()?.iter() {
+    for op in paths["ops"].as_array().into_iter().flatten() {
+        for pass in op["passes"].as_array().into_iter().flatten() {
+            for m in pass["moves"].as_array().into_iter().flatten() {
                 if m["rapid"].as_bool().unwrap_or(false) {
                     continue;
                 }
@@ -446,5 +448,27 @@ mod tests {
         const RUN_CALLS: usize = 16;
         const { assert!(RUN_CALLS <= CALL_BUDGET) };
         const { assert!(CALL_BUDGET - RUN_CALLS >= 48) };
+    }
+
+    #[test]
+    fn a_malformed_op_does_not_drop_the_extent() {
+        // An op or pass that holds no moves array is skipped: the extent is still measured from
+        // the moves that are there, and rapids don't count (re-review of #2's nit).
+        let paths = json!({
+            "ops": [
+                { "passes": "not an array" },
+                { "passes": [{ "moves": [{ "rapid": false, "to": [1.0, 2.0, 0.0] }] },
+                             { "moves": "not an array" }] },
+                { "passes": [{ "moves": [{ "rapid": false, "to": [5.0, 6.0, 0.0] },
+                                          { "rapid": true, "to": [99.0, 99.0, 0.0] }] }] }
+            ]
+        });
+        let e = measure_extent(&paths).expect("the well-formed cutting moves still measure");
+        assert_eq!(e["min_x"].as_f64(), Some(1.0));
+        assert_eq!(e["max_x"].as_f64(), Some(5.0));
+        assert_eq!(e["min_y"].as_f64(), Some(2.0));
+        assert_eq!(e["max_y"].as_f64(), Some(6.0));
+        // Nothing holding a cutting move leaves the extent None.
+        assert!(measure_extent(&json!({ "ops": [{ "passes": [] }] })).is_none());
     }
 }
