@@ -106,3 +106,8 @@ them yet. The manifest's `min_host_version` is the routing build's own version (
 routing build can install and test it; it gets pinned to the version of the first SolidCraft
 release with Routing when that ships. Until then, package and check it against a
 routing build, as above.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). `wit/plugin.wit` is SolidCraft's
+plugin interface, copyright the SolidCraft maintainers, used under the same licence.
