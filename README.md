@@ -67,7 +67,9 @@ example — a 1" 3-flute carbide surfacing bit — that is 0.508 mm per pass, 14
 700 mm/min plunge: a 1 mm facing takes 2 passes.
 
 A bit that holds the design's cutting data cuts with it — the run only warns when its depth per
-pass is more than twice the safe guidance, and refuses one deeper than the bit is wide.
+pass is more than twice the safe guidance, and refuses one deeper than the bit is wide. It also
+refuses a stepover outside 5–95% of the diameter, the range SolidCraft's pocket takes, before it
+draws anything.
 
 ## Building and testing
 
@@ -85,7 +87,8 @@ V-bit and a 3/4" bull nose (with aggressive 1.5 mm/pass data), on a 300 × 200 �
 for the re-run case; `tests/design-held-job.sc` holds a job at a corner away from the origin, a
 thicker stock than the form's default and a toolpath that isn't this plugin's, for the
 leave-a-held-job-alone case; `tests/design-bare-surfacing-bit.sc` is the first with only its
-surfacing bit, its `cutting` array emptied, for the write-the-safe-defaults case. Regenerate the first with `solidcraft-cli run` on a
+surfacing bit, its `cutting` array emptied, for the write-the-safe-defaults case. `tests/design-full-stepover.sc` is the
+first with its surfacing bit's stepover at 1.0, for the refused-stepover case. Regenerate the first with `solidcraft-cli run` on a
 `routing.tool.add` script and `--save`, then empty the 1/8" bit's `cutting` array in the zip's
 `document.json`.
 
