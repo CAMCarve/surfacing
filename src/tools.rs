@@ -160,7 +160,15 @@ pub fn fields(values: &Value, list: &Value, job: &Material, machine: &str, datab
     }
     let choices: Vec<Value> = flat.iter().take(MAX_CHOICES).map(|t| tool_choice(t, &u)).collect();
     // A design whose every flat tool is already listed keeps its order; nothing else to add.
-    let hint = match picked(&tools, values) {
+    // The default pick while the field is unset, blank or at None: the widest flat tool (the
+    // host applies it only while the field is untouched).
+    let unset = match values.get("tool").and_then(Value::as_str) {
+        None | Some("") => true,
+        Some(v) => v.eq_ignore_ascii_case("none"),
+    };
+    // The bit the run would take: the pick, else the default this same reply fills in.
+    let bit = picked(&tools, values).or_else(|| widest_flat(&tools).filter(|_| unset));
+    let hint = match bit {
         Some(t) => describe(t, &u, &material, machine),
         None => {
             let head = "Pick a surfacing bit. Or one of ";
@@ -168,18 +176,11 @@ pub fn fields(values: &Value, list: &Value, job: &Material, machine: &str, datab
         }
     };
     let mut patch = json!({ "choices": choices, "hint": cap(hint) });
-    // The default pick while the field is unset, blank or at None: the widest flat tool (the
-    // host applies it only while the field is untouched).
-    let unset = match values.get("tool").and_then(Value::as_str) {
-        None | Some("") => true,
-        Some(v) => v.eq_ignore_ascii_case("none"),
-    };
     if unset && let Some(t) = widest_flat(&tools) {
         patch["value"] = json!(t.name);
     }
     out.insert("tool".to_string(), patch);
-    // The bit the run would take: the pick, else the default.
-    let bit = picked(&tools, values).or_else(|| widest_flat(&tools)).filter(|t| {
+    let bit = bit.filter(|t| {
         matches!(crate::routing::fit(t, &material, machine), Fit::Missing)
             && !(t.cutting.is_empty() && crate::routing::is_surfacing_bit(t) && crate::routing::suits_wood(&material))
     });
@@ -272,6 +273,8 @@ mod tests {
         for values in [json!({}), json!({"tool": "none"}), json!({"tool": ""})] {
             let out = fields(&values, &design());
             assert_eq!(out["tool"]["value"], "1 in surfacing bit", "{values}");
+            // The line under it is that bit's, as once it is picked (#9).
+            assert_eq!(out["tool"]["hint"], fields(&json!({"tool": "1 in surfacing bit"}), &design())["tool"]["hint"], "{values}");
         }
         // A pick — even one a later design change would make the wrong size — is the user's.
         let out = fields(&json!({"tool": "1/2 in bull nose"}), &design());
@@ -303,8 +306,9 @@ mod tests {
         d["tools"][0]["cutting"] = json!([]);
         let bare = fields(&json!({"tool": "1 in surfacing bit"}), &d);
         assert!(bare["tool"]["hint"].as_str().unwrap().ends_with("the run writes safe surfacing defaults for the job's material"));
-        let none = fields(&json!({}), &design());
-        assert!(none["tool"]["hint"].as_str().unwrap().starts_with("Pick a surfacing bit"));
+        // A bit the design doesn't hold, which the run refuses: no other bit is described for it.
+        let unknown = fields(&json!({"tool": "gone"}), &design());
+        assert!(unknown["tool"]["hint"].as_str().unwrap().starts_with("Pick a surfacing bit"));
     }
 
     #[test]
