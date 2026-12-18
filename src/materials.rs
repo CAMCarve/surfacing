@@ -33,6 +33,8 @@ pub struct Material {
     pub name: String,
     /// Every name it goes by, `name` first.
     names: Vec<String>,
+    /// The names its cutting data is looked up by: all of them, or `name` alone.
+    data_names: Vec<String>,
     /// Every name of the material it cuts like.
     like: Vec<String>,
     /// The database's category; empty when the database doesn't have it.
@@ -60,11 +62,16 @@ impl Material {
     }
 
     /// The job's material. `job` is a `routing.list` reply: the design's own copy of the
-    /// material is what Routing looks cutting data up by, so it comes before the database's.
+    /// material is what Routing looks cutting data up by, so it comes before the database's. With no
+    /// copy, Routing goes by the name alone, whatever the database says now.
     pub fn of_job(job: &Value, database: &Value) -> Self {
         let name = job["material_name"].as_str().unwrap_or_default();
         let copy = &job["material"];
-        if all_names(copy).iter().any(|n| same(n, name)) { Self::of(name, copy, database) } else { Self::find(name, database) }
+        if all_names(copy).iter().any(|n| same(n, name)) {
+            return Self::of(name, copy, database);
+        }
+        let found = Self::find(name, database);
+        Self { data_names: found.names.first().cloned().into_iter().collect(), like: Vec::new(), ..found }
     }
 
     fn of(name: &str, entry: &Value, database: &Value) -> Self {
@@ -76,7 +83,14 @@ impl Material {
         names.extend(all_names(entry));
         let like = entry["cuts_like"].as_str().and_then(|id| entries(database).find(|m| m["id"].as_str() == Some(id)));
         let word = |key: &str| entry[key].as_str().unwrap_or_default().trim().to_string();
-        Self { name, names, like: like.map(all_names).unwrap_or_default(), category: word("category"), warning: word("warning") }
+        Self {
+            name,
+            data_names: names.clone(),
+            names,
+            like: like.map(all_names).unwrap_or_default(),
+            category: word("category"),
+            warning: word("warning"),
+        }
     }
 
     /// Whether the job names one.
@@ -127,7 +141,7 @@ pub fn fit<'a, T>(data: &'a [T], of: impl Fn(&T) -> (&str, &str), material: &Mat
     if !material.is_named() {
         return unnamed().or_else(|| data.first()).map_or(Fit::Defaults, Fit::Own);
     }
-    if let Some(c) = material.names.iter().find_map(|n| pick(&|m| same(m, n))) {
+    if let Some(c) = material.data_names.iter().find_map(|n| pick(&|m| same(m, n))) {
         return Fit::Own(c);
     }
     if let Some(c) = material.like.iter().find_map(|n| pick(&|m| same(m, n))) {
@@ -286,6 +300,22 @@ mod tests {
         assert_eq!(fit(&data, of, &m, ""), Fit::Like(&data[0]));
         assert_eq!(Material::of_job(&json!({ "material_name": "aluminum", "material": null }), &database()).category, "metal");
         assert!(!Material::of_job(&json!({ "material_name": null }), &database()).is_named());
+    }
+
+    /// A design with no copy of its material: Routing looks data up by the name it holds, so the
+    /// form must not promise data the export won't find.
+    #[test]
+    fn without_a_copy_only_the_jobs_name_finds_data() {
+        let job = |name: &str| Material::of_job(&json!({ "material_name": name, "material": null }), &database());
+        let data = [("MDF", "", 1.0)];
+        assert_eq!(fit(&data, of, &job("mdf"), ""), Fit::Own(&data[0]));
+        assert_eq!(fit(&data, of, &job("Fibreboard"), ""), Fit::Missing, "another of its names");
+        assert_eq!(fit(&data, of, &job("HDF"), ""), Fit::Missing, "what it cuts like");
+        // The database still says what it is, and which choice it is.
+        assert_eq!(job("Aluminum").warning, "Clear the chips.");
+        assert!(job("Fibreboard").is("MDF"));
+        // Picked in the form, it gets the database's entry, so the copy comes with it.
+        assert_eq!(fit(&data, of, &named("Fibreboard"), ""), Fit::Own(&data[0]));
     }
 
     #[test]
