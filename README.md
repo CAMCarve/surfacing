@@ -99,9 +99,10 @@ first with its surfacing bit's stepover at 1.0, for the refused-stepover case. R
 `routing.tool.add` script and `--save`, then empty the 1/8" bit's `cutting` array in the zip's
 `document.json`.
 
-**Not released yet.** The routing commands the plugin runs (`routing.*`) exist only in CAMCarve's
-routing branch of SolidCraft — no release carries them yet (0.63.0 through 0.66.0 shipped
-without). The manifest's `min_host_version` is the routing build's own version (0.65.0) so a
-routing build can install and test it; it gets pinned to the routing release's version when that
-ships, and the plugin is released then. Until then, package and check it against a
+**It needs a SolidCraft build with the Routing tab.** The routing commands the plugin runs
+(`routing.*`) exist only in [CAMCarve's routing branch of
+SolidCraft](https://github.com/CAMCarve/routing-solidcraft/tree/routing): no SolidCraft release has
+them yet. The manifest's `min_host_version` is the routing build's own version (0.65.0) so a
+routing build can install and test it; it gets pinned to the version of the first SolidCraft
+release with Routing when that ships. Until then, package and check it against a
 routing build, as above.
