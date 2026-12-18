@@ -30,10 +30,12 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 
 mod form;
+mod materials;
 mod routing;
 mod surfacing;
 mod tools;
 
+use materials::{Fit, Material};
 use routing::DesignTool;
 
 struct Plugin;
@@ -182,8 +184,12 @@ fn build(p: &Value) -> Result<Value, PluginError> {
     let list = run("routing.list", &json!({}))?;
     let owned: Vec<DesignTool> = routing::design_tools(&list);
     let job_read = run("routing.job_setup", &json!({}))?;
-    let machine_read = run("routing.machine_setup", &json!({}))?;
-    let pair = routing::job_pair(&job_read, &machine_read);
+    let database = run("routing.material.list", &json!({}))?;
+    // The material the form picks; a different one becomes the job's, before anything reads it.
+    let held = Material::of_job(&list, &database);
+    let changed = materials::picked(p, &held, &database);
+    let material = changed.clone().unwrap_or_else(|| held.clone());
+    let machine = routing::machine(&list);
     let s = Spec::from_form(p, &owned)?;
     // The safe surfacing defaults for this bit, and the cutting data the toolpath will cut with:
     // the design's own entry when it holds one (never overwritten); when it holds none, the safe
@@ -191,21 +197,19 @@ fn build(p: &Value) -> Result<Value, PluginError> {
     // tool left alone, cutting at SolidCraft's own defaults (the owner, 2026-12-16: the defaults
     // are written only onto surfacing bits).
     let safe = surfacing::safe_cutting(s.tool.diameter, s.tool.flutes);
-    let edit = routing::cutting_call(s.tool, &safe);
+    let edit = routing::cutting_call(s.tool, &material, &safe);
     let mut warnings: Vec<String> = Vec::new();
-    let (pass_depth, stepover, rpm, feed, plunge_feed, source) = match routing::resolved_cutting(s.tool, &pair) {
-        Some(c) => {
+    if let Some(to) = &changed {
+        warnings.extend(materials::change_warning(&held, to, &list, |n| n.starts_with(routing::PREFIX)));
+    }
+    let (pass_depth, stepover, rpm, feed, plunge_feed, source) = match routing::fit(s.tool, &material, machine) {
+        fit @ (Fit::Own(c) | Fit::Like(c)) => {
             // The design's numbers govern: checked, never changed. A depth per pass deeper than
             // the bit is wide is roughing data misapplied to a facing run — refused.
             if !(c.pass_depth.is_finite() && c.pass_depth > 0.0) {
                 return Err(bad(
                     "tool",
-                    format!(
-                        "the design holds {} mm/pass for {} on {}: not a depth per pass",
-                        c.pass_depth,
-                        s.tool.name,
-                        routing::material_word(&pair)
-                    ),
+                    format!("the design holds {} mm/pass for {} on {}: not a depth per pass", c.pass_depth, s.tool.name, material.word()),
                 ));
             }
             if c.pass_depth > s.tool.diameter {
@@ -215,27 +219,64 @@ fn build(p: &Value) -> Result<Value, PluginError> {
                         "the design holds {} mm/pass for {} on {} — deeper than the {} mm bit is wide: no flat bit faces that deep. Lower the depth per pass in the Tool Database (Routing tab), or pick another tool",
                         surfacing::round(c.pass_depth, 3),
                         s.tool.name,
-                        routing::material_word(&pair),
+                        material.word(),
                         surfacing::round(s.tool.diameter, 3)
                     ),
                 ));
             }
             // A stepover the host's pocket does not take: refused here, before anything is drawn.
-            if let Some(why) = routing::stepover_refusal(&s.tool.name, c.stepover, safe.stepover, &routing::material_word(&pair)) {
+            if let Some(why) = routing::stepover_refusal(&s.tool.name, c.stepover, safe.stepover, material.word()) {
                 return Err(bad("tool", why));
             }
             if c.pass_depth > 2.0 * safe.pass_depth {
                 warnings.push(format!(
                     "the design holds {} mm/pass for {} on {} — aggressive for surfacing (safe guidance for this bit: {} mm): lower it in the Tool Database if the bit binds or the face chatters",
-                    surfacing::round(c.pass_depth, 3), s.tool.name, routing::material_word(&pair), surfacing::round(safe.pass_depth, 3)
+                    surfacing::round(c.pass_depth, 3), s.tool.name, material.word(), surfacing::round(safe.pass_depth, 3)
                 ));
             }
-            (c.pass_depth, c.stepover, c.rpm, c.feed, c.plunge_feed, format!("the design's data for {}", routing::material_word(&pair)))
+            (
+                c.pass_depth,
+                c.stepover,
+                c.rpm,
+                c.feed,
+                c.plunge_feed,
+                match fit {
+                    Fit::Like(_) => format!("the design's {} data, which {} cuts like", c.material, material.word()),
+                    _ => format!("the design's data for {}", material.word()),
+                },
+            )
         }
-        None if edit.is_some() => (safe.pass_depth, safe.stepover, safe.rpm, safe.feed, safe.plunge_feed, "safe surfacing defaults".to_string()),
-        None => {
-            // A general tool with no cutting data: the run writes nothing onto it, and the
-            // toolpath cuts at SolidCraft's own defaults, as any toolpath with this tool does.
+        _ if edit.is_some() => (safe.pass_depth, safe.stepover, safe.rpm, safe.feed, safe.plunge_feed, "safe surfacing defaults".to_string()),
+        Fit::Missing => {
+            // No cutting data for this material: the toolpath is drawn with the numbers Routing
+            // fills in, and Routing's G-code export refuses it. Nothing is guessed for the bit.
+            // The run's closing read of `routing.list` says which tool lacks what.
+            let h = s.tool.cutting.first().map_or(routing::HOST_DEFAULTS, |c| surfacing::SafeCutting {
+                pass_depth: c.pass_depth,
+                stepover: c.stepover,
+                rpm: c.rpm,
+                feed: c.feed,
+                plunge_feed: c.plunge_feed,
+            });
+            if let Some(why) = routing::stepover_refusal(&s.tool.name, h.stepover, safe.stepover, "another material") {
+                return Err(bad("tool", why));
+            }
+            if routing::suits_wood(&material) {
+                warnings.push(format!(
+                    "safe surfacing guidance for {} in wood: {} mm a pass, {} rpm, feed {} mm/min",
+                    s.tool.name,
+                    surfacing::round(safe.pass_depth, 3),
+                    surfacing::round(safe.rpm, 0),
+                    surfacing::round(safe.feed, 0)
+                ));
+            }
+            let source = format!("none for {}: these are only what the toolpath is drawn with, and G-code export refuses it", material.word());
+            (h.pass_depth, h.stepover, h.rpm, h.feed, h.plunge_feed, source)
+        }
+        Fit::Defaults => {
+            // A general tool with no cutting data, on a job that names no material: the run writes
+            // nothing onto it, and the toolpath cuts at SolidCraft's own defaults, as any toolpath
+            // with this tool does.
             let h = routing::HOST_DEFAULTS;
             warnings.push(format!(
                 "{} holds no cutting data and is not a surfacing bit, so the run leaves it alone: the facing cuts at SolidCraft's defaults ({} mm a pass, {} rpm, feed {} mm/min; safe surfacing guidance for this bit: {} mm a pass, {} rpm, feed {} mm/min). Set its cutting data in the Tool Database (Routing tab), or pick a surfacing bit",
@@ -274,8 +315,9 @@ fn build(p: &Value) -> Result<Value, PluginError> {
     let last = last_run()?;
     // Everything the run will ask of SolidCraft, counted before it changes anything: the two
     // sketches (the workpiece and its facing boundary), the job setup's write, the optional tool
-    // edit, the model, the toolpath, its regeneration and the extent measurement.
-    let needed = CALLS.get() + stale.len() + last.len() + 6 + 1 + usize::from(edit.is_some()) + 4;
+    // edit, the model, the toolpath, its regeneration, the extent measurement and
+    // the closing read of its cutting data.
+    let needed = CALLS.get() + stale.len() + last.len() + 6 + 1 + usize::from(edit.is_some()) + 5;
     if needed > CALL_BUDGET {
         return Err(bad(
             "total_depth",
@@ -312,7 +354,11 @@ fn build(p: &Value) -> Result<Value, PluginError> {
     // The job's material: grown to fit the workpiece when it does not fit, and otherwise left
     // alone — and the safe cutting data onto the bit when the run writes it (before the
     // toolpath, which copies the tool's data at creation).
-    if let Some(call) = routing::job_setup_call(s.length, s.width, s.thickness, &job_read) {
+    let mut job_call = routing::job_setup_call(s.length, s.width, s.thickness, &job_read);
+    if let Some(to) = &changed {
+        job_call.get_or_insert_with(|| json!({}))["material_name"] = json!(to.name);
+    }
+    if let Some(call) = job_call {
         run("routing.job_setup", &call)?;
     }
     if let Some(edit) = &edit {
@@ -356,6 +402,7 @@ fn build(p: &Value) -> Result<Value, PluginError> {
             None
         }
     };
+    warnings.extend(materials::cutting_warnings(&run("routing.list", &json!({}))?, |n| n == name));
     let mut cutting = json!({
         "source": if edit.is_some() { format!("{source}, written to {}", s.tool.name) } else { source },
         "written": edit.is_some(),
@@ -372,13 +419,14 @@ fn build(p: &Value) -> Result<Value, PluginError> {
         cutting["note"] = json!(format!(
             "the safe defaults are now {}'s cutting data for {}: any toolpath cutting {} on {} reads them",
             s.tool.name,
-            routing::material_word(&pair),
+            material.word(),
             s.tool.name,
-            routing::material_word(&pair)
+            material.word()
         ));
     }
     let out = json!({
         "toolpaths": [name],
+        "material": material.is_named().then_some(&material.name),
         "passes": passes,
         "cutting": cutting,
         "extent": extent,
@@ -428,10 +476,13 @@ impl exports::craft::plugin::dialog_provider::Guest for Plugin {
         let mut out = form_patches(&values);
         // The hook runs as a read entry: `routing.list` never fails (a design with no job lists
         // nothing), and the field stays as the manifest has it when it cannot be read.
-        if let Ok(list) = run("routing.list", &json!({}))
-            && let Value::Object(tool_fields) = tools::fields(&values, &list)
-        {
-            out.extend(tool_fields);
+        let read = |cmd: &str| run(cmd, &json!({})).unwrap_or_default();
+        if let Ok(list) = run("routing.list", &json!({})) {
+            let database = read("routing.material.list");
+            let job = Material::of_job(&list, &database);
+            if let Value::Object(fields) = tools::fields(&values, &list, &job, routing::machine(&list), &database) {
+                out.extend(fields);
+            }
         }
         Ok(Value::Object(out).to_string())
     }
@@ -445,13 +496,13 @@ mod tests {
 
     #[test]
     fn the_budget_fits_a_run_with_leftovers() {
-        // Reads (list, job, machine, inspect), the two sketches (6), the job setup's write, the
-        // optional tool edit, the model, the toolpath, the regeneration and the extent
-        // measurement: sixteen of the budget before any of the last run's leftovers, of which
-        // the design may hold up to forty-eight.
-        const RUN_CALLS: usize = 16;
+        // Reads (list, job, materials, inspect), the two sketches (6), the job setup's
+        // write, the optional tool edit, the model, the toolpath, the regeneration, the extent
+        // measurement and the closing list: seventeen of the budget before any of the last run's leftovers, of which
+        // the design may hold up to forty-six.
+        const RUN_CALLS: usize = 17;
         const { assert!(RUN_CALLS <= CALL_BUDGET) };
-        const { assert!(CALL_BUDGET - RUN_CALLS >= 48) };
+        const { assert!(CALL_BUDGET - RUN_CALLS >= 46) };
     }
 
     #[test]

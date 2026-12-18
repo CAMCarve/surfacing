@@ -6,15 +6,15 @@
 //! what the toolpath computes with:
 //!
 //! - `routing.toolpath.pocket` copies the picked tool into the toolpath at creation, with the
-//!   cutting data for the job's material and machine (`tool_for` → `LibTool::cutting_for`: the
-//!   pair's own entry, else that material on any machine, else the tool's first entry, else the
-//!   host's defaults). So `routing.tool.edit` comes before the toolpath is made.
+//!   cutting data for the job's material and machine (`tool_for` → `LibTool::cutting_for`, which
+//!   [`crate::materials::fit`] mirrors). So `routing.tool.edit` comes before the toolpath is made.
 //! - `routing.tool.edit` writes the cutting entry for the job's material and machine, making one
 //!   from the values the tool reads for them when it has none. With no entries at all — the only
 //!   case this run edits in — that call creates the entry; there is nothing to overwrite.
 
 use crate::bad;
 use crate::craft::plugin::types::PluginError;
+use crate::materials::{self, Fit, Material};
 use crate::surfacing::{INCH, SafeCutting, cutting_edit};
 use serde_json::{Value, json};
 
@@ -101,33 +101,14 @@ pub fn design_tools(list: &Value) -> Vec<DesignTool> {
         .unwrap_or_default()
 }
 
-/// The job's material and machine names, as the setups beside the Job Setup hold them: None when
-/// the design names none. `job` and `machine` are `routing.job_setup`'s and
-/// `routing.machine_setup`'s read replies.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct JobPair {
-    pub material: Option<String>,
-    pub machine: Option<String>,
+/// The job's machine, as `routing.list` gives it; empty when it names none.
+pub fn machine(setup: &Value) -> &str {
+    setup["machine_name"].as_str().map(str::trim).unwrap_or_default()
 }
 
-pub fn job_pair(job: &Value, machine: &Value) -> JobPair {
-    let name = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-    JobPair { material: name(&job["material_name"]), machine: name(&machine["machine_name"]) }
-}
-
-/// The cutting entry a toolpath made now reads for this pair, mirroring `LibTool::cutting_for`
-/// with the pair's names as the engine passes them (unnamed reads as the empty string): the
-/// pair's own entry, else that material on any machine, else the tool's first entry. None only
-/// when the tool holds no cutting data at all — the case the run fills with safe defaults.
-pub fn resolved_cutting<'a>(tool: &'a DesignTool, pair: &JobPair) -> Option<&'a CuttingEntry> {
-    let material = pair.material.as_deref().unwrap_or("");
-    let machine = pair.machine.as_deref().unwrap_or("");
-    let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-    tool.cutting
-        .iter()
-        .find(|c| eq(&c.material, material) && eq(&c.machine, machine))
-        .or_else(|| tool.cutting.iter().find(|c| eq(&c.material, material)))
-        .or_else(|| tool.cutting.first())
+/// The cutting data a toolpath with `tool` reads for `material` on `machine`.
+pub fn fit<'a>(tool: &'a DesignTool, material: &Material, machine: &str) -> Fit<'a, CuttingEntry> {
+    materials::fit(&tool.cutting, |c| (&c.material, &c.machine), material, machine)
 }
 
 /// The words that name a surfacing bit: the run writes its safe defaults only onto a bit whose
@@ -171,10 +152,16 @@ pub fn stepover_refusal(tool: &str, stepover: f64, safe: f64, material: &str) ->
 /// holds cutting data keeps it (the design's numbers govern, and the run never overwrites them —
 /// the owner's rule from CAMCarve/lightbox#3), and a tool that is not a surfacing bit is left
 /// alone even with none (the owner, 2026-12-16: the defaults are written only onto surfacing
-/// bits, never onto a general tool other toolpaths share). With no entries at all the engine
+/// bits, never onto a general tool other toolpaths share). The defaults are for wood, so they are
+/// never written as the data of a material that isn't known to be one. With no entries at all the engine
 /// makes the job's entry from what it reads for them now, so the edit lands cleanly.
-pub fn cutting_call(tool: &DesignTool, safe: &SafeCutting) -> Option<Value> {
-    (tool.cutting.is_empty() && is_surfacing_bit(tool)).then(|| cutting_edit(&tool.name, safe))
+pub fn cutting_call(tool: &DesignTool, material: &Material, safe: &SafeCutting) -> Option<Value> {
+    (tool.cutting.is_empty() && is_surfacing_bit(tool) && suits_wood(material)).then(|| cutting_edit(&tool.name, safe))
+}
+
+/// Whether the safe surfacing defaults, published for wood, suit `material`: a wood, or none named.
+pub fn suits_wood(material: &Material) -> bool {
+    !material.is_named() || material.category == "wood"
 }
 
 /// The tool `key` picks — a design tool's name (any case), its id, or its number on a machine
@@ -226,11 +213,6 @@ pub fn depth_name(name: &str, depth: f64, inches: bool) -> String {
         format!("{depth:.1} mm")
     };
     format!("{name} ({d} deep)")
-}
-
-/// The job's material as a reading: "MDF", or "no material named" when the design names none.
-pub fn material_word(pair: &JobPair) -> String {
-    pair.material.clone().unwrap_or_else(|| "no material named".to_string())
 }
 
 /// The workpiece rectangle, as `sketch.line`'s points: anchored at the job's corner (`anchor_x`,
@@ -423,41 +405,46 @@ mod tests {
         assert!(widest_flat(&design_tools(&json!({"tools": []}))).is_none());
     }
 
+    fn database() -> Value {
+        json!({ "materials": [
+            { "id": "mdf", "name": "MDF", "category": "wood", "other_names": [], "cuts_like": null },
+            { "id": "al", "name": "Aluminium", "category": "metal", "other_names": ["Aluminum"], "cuts_like": null },
+        ]})
+    }
+
+    /// A tool's data for another material is never what a facing reads.
     #[test]
-    fn the_cutting_entry_resolves_as_the_engine_resolves_it() {
+    fn a_material_without_data_reads_none() {
         let t = design();
-        let pair = |m: Option<&str>, mac: Option<&str>| JobPair { material: m.map(String::from), machine: mac.map(String::from) };
-        // The pair's own entry.
-        let r = resolved_cutting(&t[0], &pair(Some("MDF"), Some("My router"))).unwrap();
-        assert_eq!(r.pass_depth, 0.6);
-        // That material on any machine, then the first entry.
-        let r = resolved_cutting(&t[0], &pair(Some("MDF"), Some("Other"))).unwrap();
-        assert_eq!(r.pass_depth, 0.6, "the material's entry on any machine");
-        let r = resolved_cutting(&t[0], &pair(Some("Hardwood"), None)).unwrap();
-        assert_eq!(r.pass_depth, 0.6, "else the tool's first entry");
-        let r = resolved_cutting(&t[0], &pair(None, None)).unwrap();
-        assert_eq!(r.pass_depth, 0.6, "an unnamed job reads the first entry");
-        // A tool with no cutting data at all: None — the case the run fills.
-        assert!(resolved_cutting(&t[1], &pair(Some("MDF"), Some("My router"))).is_none());
-        // The engine's spelling is case-insensitive.
-        let r = resolved_cutting(&t[0], &pair(Some("mdf"), Some("my router"))).unwrap();
-        assert_eq!(r.pass_depth, 0.6);
+        let db = database();
+        assert!(matches!(fit(&t[0], &Material::find("mdf", &db), "my router"), Fit::Own(c) if c.pass_depth == 0.6));
+        assert_eq!(fit(&t[0], &Material::find("Aluminium", &db), "My router"), Fit::Missing);
+        assert!(matches!(fit(&t[0], &Material::default(), ""), Fit::Own(_)), "an unnamed job reads the first entry");
+        assert_eq!(fit(&t[1], &Material::default(), ""), Fit::Defaults);
+        assert_eq!(machine(&json!({"machine_name": " My router "})), "My router");
+        assert_eq!(machine(&json!({"machine_name": null})), "");
     }
 
     #[test]
     fn the_run_edits_only_a_surfacing_bit_with_no_cutting_data() {
         let t = design();
+        let mdf = Material::find("MDF", &database());
         let safe = crate::surfacing::safe_cutting(3.175, 2);
         // The 1/8" mill holds none, but it is a general tool: the run leaves it alone (the owner,
         // 2026-12-16).
-        assert!(cutting_call(&t[1], &safe).is_none());
+        assert!(cutting_call(&t[1], &mdf, &safe).is_none());
         // The 1" bit holds MDF data: the run never overwrites the design's numbers.
-        assert!(cutting_call(&t[0], &safe).is_none());
+        assert!(cutting_call(&t[0], &mdf, &safe).is_none());
         // A surfacing bit with no cutting data gets the safe defaults under its name.
         let mut bare = t[0].clone();
         bare.cutting.clear();
         let safe = crate::surfacing::safe_cutting(25.4, 3);
-        let e = cutting_call(&bare, &safe).unwrap();
+        let e = cutting_call(&bare, &mdf, &safe).unwrap();
+        // The defaults are for wood: a metal, or a name the database doesn't have, gets none.
+        for name in ["Aluminium", "Unobtainium"] {
+            assert!(cutting_call(&bare, &Material::find(name, &database()), &safe).is_none(), "{name}");
+        }
+        assert!(cutting_call(&bare, &Material::default(), &safe).is_some());
         assert_eq!(e["tool"], "1 in surfacing bit");
         assert_eq!(e["pass_depth"], 0.508);
     }
@@ -480,17 +467,6 @@ mod tests {
             assert!(!is_surfacing_bit(&tool(name, "end_mill")), "{name}");
         }
         assert!(!is_surfacing_bit(&tool("surfacing V-bit", "v_bit")), "only a flat tool surfaces");
-    }
-
-    #[test]
-    fn the_job_pair_reads_the_setups_names() {
-        let job = json!({"job": null, "material_name": "MDF"});
-        let machine = json!({"machine": null, "machine_name": "My router"});
-        assert_eq!(job_pair(&job, &machine), JobPair { material: Some("MDF".into()), machine: Some("My router".into()) });
-        let none = json!({"job": null, "machine": null});
-        assert_eq!(job_pair(&none, &none), JobPair::default());
-        let blank = json!({"material_name": "  "});
-        assert_eq!(job_pair(&blank, &json!({})), JobPair::default(), "a blank name is no name");
     }
 
     #[test]

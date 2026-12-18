@@ -9,6 +9,9 @@ The plugin adds a **Surfacing** entry to the Routing ribbon and menu. Its dialog
   field defaults to the design's widest flat tool. A tool that holds speeds and feeds for the
   job's material shows them under the field; one that holds none says what the run will do with
   it (safe surfacing defaults for a surfacing bit, nothing for a general tool).
+- **Material** — the material the job is cut from, out of Routing's material database. It starts on
+  the job's. Picking another changes the job's material, for every toolpath in the design: the
+  reply names the others it affects. When the bit has no cutting data for it, the field says so.
 - **Workpiece** — its length, width and thickness, and the **total depth of cut** the whole face
   comes down.
 
@@ -20,11 +23,15 @@ The run then:
    a workpiece that does not fit) — moving or thinning a held job would move or re-depth every
    other toolpath in the design — and says what differed from the workpiece form;
 3. writes safe surfacing speeds and feeds onto the bit — **only when it is a surfacing bit and the
-   design holds no cutting data for it at all**; a bit that holds the design's numbers keeps them,
+   design holds no cutting data for it at all, and only in a wood** (or a job that names no
+   material); a bit that holds the design's numbers keeps them,
    and the run never overwrites the Tool Database. What it writes becomes the bit's cutting data
    for the job's material: any other toolpath cutting that bit on that material reads it too (the
-   reply says so). A general tool with no cutting data (a 1/8" end mill, say) is left alone: the
-   facing cuts at SolidCraft's own defaults, and the run warns with the safe guidance for it.
+   reply says so). A bit with no cutting data for the material is
+   otherwise left alone: a general tool (a 1/8" end mill, say), any bit in metal or plastic, and a
+   bit that only holds another material's numbers. The facing is drawn, the reply says the bit has
+   no data for the material, and G-code export refuses the toolpath until the Tool Database has
+   some;
    A surfacing bit is a flat end mill or bull nose whose name says so: "surfacing", "surface",
    "spoilboard", "flattening", "flattener", "fly cutter" or "slab";
 4. lays out the facing toolpath: a raster over the facing boundary, its runs along the long axis,
@@ -51,7 +58,7 @@ the overhang doing its job, not a fault.
 
 ## The safe surfacing defaults
 
-When a surfacing bit holds no cutting data, the run writes these (and says so in its reply), following
+When a surfacing bit holds no cutting data and the job is in a wood, the run writes these (and says so in its reply), following
 published guidance for surfacing and insert cutters in wood, gathered 2026-12-16:
 
 | Quantity | Default | Basis |
