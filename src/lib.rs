@@ -71,9 +71,9 @@ fn run(cmd: &str, params: &Value) -> Result<Value, PluginError> {
         .map_err(|e| PluginError::CommandFailed(CommandFailure { command: cmd.into(), reason: format!("reply is not JSON: {e}") }))
 }
 
-/// The last run's sketches, model feature and toolpath drawings, newest first: what a re-run
-/// deletes. Sketches and model features are named `SF_…`; a toolpath's drawing is named after its
-/// toolpath, `SF - … toolpath`.
+/// The last run's sketches and toolpath drawings, newest first: what a re-run
+/// deletes. Sketches are named `SF_…`; a toolpath's drawing is named after its toolpath,
+/// `SF - … toolpath`. The model isn't listed: SolidCraft deletes it with its sketch (#6).
 fn last_run() -> Result<Vec<String>, PluginError> {
     let doc = run("document.inspect", &json!({ "timeline": "summary", "bodies": false }))?;
     Ok(doc["timeline"]
