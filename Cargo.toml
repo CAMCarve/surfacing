@@ -3,6 +3,7 @@ name = "surfacing-plugin"
 version = "0.2.0"
 edition = "2024"
 description = "CAMCarve Surfacing for SolidCraft: face a workpiece flat with a surfacing bit — pick the bit from the design's tools, size the workpiece and set the total depth of cut, and the run lays out a raster toolpath with safe surfacing parameters as defaults"
+license = "Apache-2.0"
 publish = false
 
 [lib]

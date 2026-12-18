@@ -37,5 +37,6 @@ test -f "dist/surfacing/$module" || { echo "dist/surfacing/$module was not built
 rm -rf dist/surfacing/tests && cp -r tests dist/surfacing/tests
 # The icons: named in the manifest.
 cp -r icons dist/surfacing/icons
-(cd dist/surfacing && zip -qXr "../surfacing.zip" plugin.json "$module" icons tests)
+cp LICENSE NOTICE dist/surfacing/
+(cd dist/surfacing && zip -qXr "../surfacing.zip" plugin.json "$module" LICENSE NOTICE icons tests)
 ls -l dist/*.zip
