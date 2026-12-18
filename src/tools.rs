@@ -7,6 +7,7 @@
 //! SolidCraft's dropdowns keep the manifest's titles; the hint is where the data shows.
 //! Nothing here calls SolidCraft: `fields` takes the design's `routing.list` reply.
 
+use crate::materials::{self, Fit, Material};
 use crate::routing::{DesignTool, FLAT, design_tools, widest_flat};
 use crate::surfacing::INCH;
 use serde_json::{Map, Value, json};
@@ -53,11 +54,15 @@ fn label(t: &DesignTool) -> String {
 
 /// The picked tool's line: "T1 – 1 in surfacing bit · end mill Ø 1 in · MDF: 14000 rpm, feed
 /// 2400 mm/min, plunge 700 mm/min, pass 0.6 mm".
-fn describe(t: &DesignTool, u: &Units) -> String {
+fn describe(t: &DesignTool, u: &Units, material: &Material, machine: &str) -> String {
     let mut s = format!("{} · {} {}", label(t), kind_words(&t.kind), size(t, u));
-    match t.cutting.first() {
-        Some(c) => {
-            let material = if c.material.is_empty() { "any material".to_string() } else { c.material.clone() };
+    match crate::routing::fit(t, material, machine) {
+        fit @ (Fit::Own(c) | Fit::Like(c)) => {
+            let material = match fit {
+                _ if c.material.is_empty() => "any material".to_string(),
+                Fit::Like(_) => format!("{}, which {} cuts like", c.material, material.word()),
+                _ => c.material.clone(),
+            };
             s.push_str(&format!(
                 " · {}: {} rpm, feed {}, plunge {}, pass {}",
                 material,
@@ -67,10 +72,12 @@ fn describe(t: &DesignTool, u: &Units) -> String {
                 u.len(c.pass_depth)
             ));
         }
-        None if crate::routing::is_surfacing_bit(t) => {
+        // The run writes its safe defaults onto a bare surfacing bit, for wood.
+        _ if t.cutting.is_empty() && crate::routing::is_surfacing_bit(t) && crate::routing::suits_wood(material) => {
             s.push_str(" · no speeds and feeds in the design: the run writes safe surfacing defaults for the job's material")
         }
-        None => {
+        Fit::Missing => s.push_str(&format!(" · no cutting data for {}: G-code export refuses it until the Tool Database has some", material.word())),
+        Fit::Defaults => {
             s.push_str(" · no speeds and feeds in the design, and not a surfacing bit: the run leaves it alone, and it cuts at SolidCraft's defaults")
         }
     }
@@ -134,8 +141,10 @@ fn picked<'a>(tools: &'a [DesignTool], value: &Value) -> Option<&'a DesignTool> 
 /// The dialog's patches: the Surfacing bit field's choices and hint, and its default pick — the
 /// design's widest flat tool while the field is untouched. The host applies a `value` patch only
 /// to a field the user has not edited (`craft-plugin`'s dialog patching protects edited fields),
-/// so an explicit pick — including None — is never overwritten. `values`: the form as filled in.
-pub fn fields(values: &Value, list: &Value) -> Value {
+/// so an explicit pick — including None — is never overwritten. Then the Material field's, from the
+/// material `database`. `values`: the form as filled in; `job`: the job's material.
+pub fn fields(values: &Value, list: &Value, job: &Material, machine: &str, database: &Value) -> Value {
+    let material = materials::picked(values, job, database).unwrap_or_else(|| job.clone());
     let tools = design_tools(list);
     let flat: Vec<&DesignTool> = tools.iter().filter(|t| FLAT.contains(&t.kind.as_str())).collect();
     let u = Units { inches: values["units"].as_str().unwrap_or("mm") == "in" };
@@ -146,12 +155,13 @@ pub fn fields(values: &Value, list: &Value) -> Value {
             FLAT.iter().map(|k| kind_words(k)).collect::<Vec<_>>().join(", ")
         );
         out.insert("tool".to_string(), json!({ "choices": [none_choice()], "hint": cap(hint) }));
+        out.insert("material".to_string(), materials::field(job, &material, &[], database));
         return Value::Object(out);
     }
     let choices: Vec<Value> = flat.iter().take(MAX_CHOICES).map(|t| tool_choice(t, &u)).collect();
     // A design whose every flat tool is already listed keeps its order; nothing else to add.
     let hint = match picked(&tools, values) {
-        Some(t) => describe(t, &u),
+        Some(t) => describe(t, &u, &material, machine),
         None => {
             let head = "Pick a surfacing bit. Or one of ";
             format!("{head}{}", listing(&flat, &u, HINT_MAX - head.len()))
@@ -168,6 +178,13 @@ pub fn fields(values: &Value, list: &Value) -> Value {
         patch["value"] = json!(t.name);
     }
     out.insert("tool".to_string(), patch);
+    // The bit the run would take: the pick, else the default.
+    let bit = picked(&tools, values).or_else(|| widest_flat(&tools)).filter(|t| {
+        matches!(crate::routing::fit(t, &material, machine), Fit::Missing)
+            && !(t.cutting.is_empty() && crate::routing::is_surfacing_bit(t) && crate::routing::suits_wood(&material))
+    });
+    let lacking: Vec<String> = bit.map(|t| t.name.clone()).into_iter().collect();
+    out.insert("material".to_string(), materials::field(job, &material, &lacking, database));
     Value::Object(out)
 }
 
@@ -188,6 +205,36 @@ fn cap(mut s: String) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The form on a job that names no material, with no database.
+    fn fields(values: &Value, list: &Value) -> Value {
+        super::fields(values, list, &Material::default(), "", &Value::Null)
+    }
+
+    #[test]
+    fn both_fields_say_when_the_material_has_no_data() {
+        let db = json!({ "materials": [
+            { "id": "mdf", "name": "MDF", "category": "wood", "other_names": [], "cuts_like": null },
+            { "id": "al", "name": "Aluminium", "category": "metal", "other_names": [], "cuts_like": null },
+        ]});
+        let job = Material::find("MDF", &db);
+        let hints = |values: Value, design: &Value| {
+            let out = super::fields(&values, design, &job, "", &db);
+            (out["tool"]["hint"].as_str().unwrap().to_string(), out["material"]["hint"].as_str().unwrap().to_string())
+        };
+        let (tool, material) = hints(json!({"tool": "1 in surfacing bit"}), &design());
+        assert!(tool.contains("MDF: 14000 rpm"), "{tool}");
+        assert_eq!(material, "The job's material");
+        let (tool, material) = hints(json!({"tool": "1 in surfacing bit", "material": "Aluminium"}), &design());
+        assert!(tool.contains("no cutting data for Aluminium") && !tool.contains("14000"), "{tool}");
+        assert!(material.contains("No cutting data for Aluminium: 1 in surfacing bit"), "{material}");
+        // A bare surfacing bit gets the safe defaults in wood, and none in metal.
+        let mut bare = design();
+        bare["tools"][0]["cutting"] = json!([]);
+        let (tool, material) = hints(json!({"tool": "1 in surfacing bit"}), &bare);
+        assert!(tool.contains("the run writes safe surfacing defaults") && material == "The job's material", "{tool} / {material}");
+        assert!(hints(json!({"tool": "1 in surfacing bit", "material": "Aluminium"}), &bare).1.contains("No cutting data"));
+    }
 
     /// A design's routing list: the 1" surfacing bit (T1, MDF data), a 1/8" end mill (T2, no
     /// data), a V-bit that can't surface, and a bull nose.

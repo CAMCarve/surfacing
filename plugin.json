@@ -1,7 +1,7 @@
 {
   "id": "surfacing",
   "name": "CAMCarve Surfacing",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "min_host_version": "0.65.0",
   "description": "Face a workpiece flat with a surfacing bit: pick the bit from the design's tools, size the workpiece, set the total depth of cut, and get a raster toolpath — with safe surfacing speeds and feeds as defaults.",
   "capabilities": [
@@ -13,6 +13,11 @@
       "type": "string",
       "default": "none",
       "x-solidcraft-choices": "hook"
+    },
+    "material": {
+      "type": "string",
+      "default": "job",
+      "x-solidcraft-choices": "hook"
     }
   },
   "runtime": {
@@ -20,8 +25,8 @@
     "commands": [
       "document.inspect",
       "routing.job_setup",
-      "routing.machine_setup",
       "routing.list",
+      "routing.material.list",
       "routing.tool.edit",
       "routing.toolpath.delete",
       "routing.toolpath.paths",
@@ -69,6 +74,11 @@
               "description": "The surfacing bit that faces the workpiece, from the design's routing tools (the ones the Routing tab holds): flat end mills and bull noses are offered, and the line under the field shows the picked tool's size, speeds and feeds the design holds for it. Defaults to the design's widest flat tool. None: the run refuses — add a flat bit in the Routing tab",
               "$ref": "#/$defs/tool",
               "x-solidcraft-section": "Surfacing Tool"
+            },
+            "material": {
+              "title": "Material",
+              "description": "The material the job is cut from, out of Routing's material database. Starts on the job's; picking another changes the job's, for every toolpath in the design, and the reply names the others it affects. The line under the field says when the bit has no cutting data for it: G-code export refuses the toolpath until the Tool Database has some",
+              "$ref": "#/$defs/material"
             },
             "units": {
               "title": "Units",
