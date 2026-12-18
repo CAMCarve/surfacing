@@ -1,0 +1,35 @@
+{
+  "entry": "surfacing",
+  "description": "A general tool the design holds no cutting data for (a 1/8\" end mill), on a job in MDF: the run writes nothing onto it (the owner, 2026-12-16: the safe defaults go only onto surfacing bits). The facing is drawn, and the reply says the bit has no data for MDF and that the G-code export refuses it, with the safe guidance for the bit",
+  "design": "design-with-tools.sc",
+  "params": {
+    "tool": "1/8 in end mill"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "toolpaths": [
+          "SF - Facing (1.0 mm deep)"
+        ],
+        "passes": 1,
+        "cutting": {
+          "source": "none for MDF: these are only what the toolpath is drawn with, and G-code export refuses it",
+          "written": false,
+          "pass_depth": 1.5,
+          "stepover": 0.4,
+          "rpm": 18000,
+          "feed": 1000,
+          "plunge_feed": 300
+        },
+        "warnings": [
+          "safe surfacing guidance for 1/8 in end mill in wood: 0.3 mm a pass, 24000 rpm, feed 1680 mm/min",
+          "1/8 in end mill has no cutting data for MDF: G-code export refuses its toolpaths until the Tool Database (Routing tab) has some"
+        ],
+        "material": "MDF"
+      }
+    },
+    "model": {
+      "body_count": 1
+    }
+  }
+}

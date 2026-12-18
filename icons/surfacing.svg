@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Surfacing</title>
+  <!-- the bit: shank, body, flat cutter -->
+  <path d="M28 4 L36 4 L36 18 L28 18 Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M25 17 L39 17 L39 35 L25 35 Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M22 34 L42 34 L42 41 L22 41 Z" fill="#f1d2af" stroke="#c06f00" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- the workpiece: rough stock on the right, faced flat on the left -->
+  <path d="M6 58 L6 47 L14 47 L14 43 L58 43 L58 58 Z" fill="#f1d2af" stroke="#c06f00" stroke-width="2.4" stroke-linejoin="round"/>
+  <!-- the faced surface -->
+  <path d="M6 45.6 L14 45.6 L14 47 L6 47 Z" fill="#34465b"/>
+</svg>

@@ -1,0 +1,27 @@
+{
+  "entry": "surfacing",
+  "description": "Aluminium picked on a design whose job is in MDF and that holds another toolpath (Profile): the job's material changes, the reply says Profile is cut in it too, and the bit's MDF numbers are not given as aluminium's",
+  "design": "design-held-job.sc",
+  "params": {
+    "material": "Aluminium"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "material": "Aluminium",
+        "cutting": {
+          "written": false
+        },
+        "warnings": [
+          "the job's material is now Aluminium (it was MDF), and the design's other toolpaths are cut in it too: check Profile before exporting",
+          "the design's job holds its corner at 50, 30: the run keeps it and draws the workpiece there",
+          "the design's job holds 25 mm of stock: the run keeps it (the workpiece form said 18 mm)",
+          "Profile mill has no cutting data for Aluminium: G-code export refuses its toolpaths until the Tool Database (Routing tab) has some"
+        ]
+      }
+    },
+    "model": {
+      "body_count": 1
+    }
+  }
+}

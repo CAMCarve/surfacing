@@ -1,0 +1,30 @@
+{
+  "entry": "surfacing",
+  "description": "A surfacing bit the design holds no cutting data for (as an imported design has it): the run writes the safe surfacing defaults onto it — 0.508 mm a pass on a 1\" 3-flute bit, 14,000 rpm, 2,100 mm/min — and says it did, before the toolpath is made",
+  "design": "design-bare-surfacing-bit.sc",
+  "params": {
+    "tool": "1 in surfacing bit"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "toolpaths": ["SF - Facing (1.0 mm deep)"],
+        "passes": 2,
+        "cutting": {
+          "source": "safe surfacing defaults, written to 1 in surfacing bit",
+          "written": true,
+          "note": "the safe defaults are now 1 in surfacing bit's cutting data for MDF: any toolpath cutting 1 in surfacing bit on MDF reads them",
+          "pass_depth": 0.508,
+          "stepover": 0.5,
+          "rpm": 14000,
+          "feed": 2100,
+          "plunge_feed": 700
+        },
+        "warnings": []
+      }
+    },
+    "model": {
+      "body_count": 1
+    }
+  }
+}

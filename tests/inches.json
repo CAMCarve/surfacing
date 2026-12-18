@@ -1,0 +1,39 @@
+{
+  "entry": "surfacing",
+  "description": "The form in inches: a 12 x 8 x 3/4 workpiece, 1/16 in (1.27 mm) off — three passes at the bit's 0.6 mm, the toolpath named in the form's units. The design holds a job (300 x 200 x 18 at the origin): its thickness is kept (18 mm, not the form's 19.05) and its material grows to fit the bigger workpiece — both said; the facing's moves are measured past the grown workpiece's edges",
+  "design": "design-with-tools.sc",
+  "params": {
+    "units": "in",
+    "work_length": "12 in",
+    "work_width": "8 in",
+    "work_thickness": "3/4 in",
+    "total_depth": "0.05 in"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "toolpaths": ["SF - Facing (0.05 in deep)"],
+        "passes": 3,
+        "workpiece": {
+          "length": 304.8,
+          "width": 203.2,
+          "thickness": 18,
+          "depth": 1.27
+        },
+        "extent": {
+          "min_x": -2.54,
+          "max_x": 307.34,
+          "min_y": -2.54,
+          "max_y": 205.74
+        },
+        "warnings": [
+          "the design's job holds 18 mm of stock: the run keeps it (the workpiece form said 19.05 mm)",
+          "the job's material grows to fit the workpiece (300 x 200 mm becomes 304.8 x 203.2 mm)"
+        ]
+      }
+    },
+    "model": {
+      "body_count": 1
+    }
+  }
+}

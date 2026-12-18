@@ -1,0 +1,12 @@
+{
+  "entry": "surfacing",
+  "description": "A bit the design holds a 100% stepover for, which SolidCraft's pocket refuses: the run refuses first, naming the tool and the fix, before it changes anything",
+  "design": "design-full-stepover.sc",
+  "params": {
+    "tool": "1 in surfacing bit"
+  },
+  "expect": {
+    "error": "invalid_input",
+    "message": "a stepover of 100% of the diameter for 1 in surfacing bit"
+  }
+}

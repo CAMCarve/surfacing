@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  # The SolidCraft release the plugin is checked against, and the checksum of its Linux
+  # command-line tool, from that release's SHA256SUMS.txt. No release carries the routing
+  # commands yet (the plugin's min_host_version is the routing build's own version until one
+  # does): when the routing release ships, put its version and CLI checksum here.
+  SOLIDCRAFT_VERSION: "0.65.0"
+  SOLIDCRAFT_CLI_SHA256: "REPLACE-WITH-0.65.0-SHA256SUMS-ENTRY"
+
+jobs:
+  test:
+    name: Tests and clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      # The geometry, form reading and routing asks run natively.
+      - run: cargo fmt --all --check
+      - run: cargo test
+      - run: cargo clippy --all-targets -- -D warnings
+
+  # The on-host job needs a SolidCraft release with the routing commands — none is published
+  # with them yet (0.63.0 through 0.66.0 shipped without; routing.* exists only in the private
+  # routing branch), so it is gated off. Until one ships, package and
+  # check the plugin locally against a routing build:
+  #   ./tools/package.sh
+  #   solidcraft-cli plugin check dist/surfacing
+  #   solidcraft-cli plugin test dist/surfacing.zip
+  # When a release ships: put its version and CLI checksum in `env` above and set `if` below
+  # to true.
+  plugin:
+    name: Package, check and test on SolidCraft
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools
+
+      - name: Package
+        run: ./tools/package.sh
+
+      - name: Cache solidcraft-cli
+        id: cli-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/solidcraft-cli
+          key: solidcraft-cli-${{ env.SOLIDCRAFT_VERSION }}-linux-x86_64
+
+      - name: Download solidcraft-cli
+        if: steps.cli-cache.outputs.cache-hit != 'true'
+        run: |
+          name="solidcraft-cli-${SOLIDCRAFT_VERSION}-linux-x86_64"
+          curl -fsSL -o "$name.tar.gz" \
+            "https://github.com/tangency-labs/solidcraft/releases/download/v${SOLIDCRAFT_VERSION}/$name.tar.gz"
+          echo "${SOLIDCRAFT_CLI_SHA256}  $name.tar.gz" | sha256sum -c -
+          tar xzf "$name.tar.gz"
+          mkdir -p ~/solidcraft-cli
+          mv "$name/solidcraft-cli" ~/solidcraft-cli/
+
+      - name: Check the package
+        run: ~/solidcraft-cli/solidcraft-cli plugin check dist/surfacing
+
+      # Installs the package in a scratch host and runs every case in tests/.
+      - name: Test on the host
+        run: ~/solidcraft-cli/solidcraft-cli plugin test dist/surfacing.zip

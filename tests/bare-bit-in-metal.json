@@ -1,0 +1,25 @@
+{
+  "entry": "surfacing",
+  "description": "A surfacing bit with no cutting data at all, in aluminium: the safe surfacing defaults are for wood, so none are written",
+  "design": "design-bare-surfacing-bit.sc",
+  "params": {
+    "tool": "1 in surfacing bit",
+    "material": "Aluminium"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "material": "Aluminium",
+        "cutting": {
+          "written": false
+        },
+        "warnings": [
+          "1 in surfacing bit has no cutting data for Aluminium: G-code export refuses its toolpaths until the Tool Database (Routing tab) has some"
+        ]
+      }
+    },
+    "model": {
+      "body_count": 1
+    }
+  }
+}
