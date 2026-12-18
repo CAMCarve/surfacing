@@ -220,6 +220,10 @@ fn build(p: &Value) -> Result<Value, PluginError> {
                     ),
                 ));
             }
+            // A stepover the host's pocket does not take: refused here, before anything is drawn.
+            if let Some(why) = routing::stepover_refusal(&s.tool.name, c.stepover, safe.stepover, &routing::material_word(&pair)) {
+                return Err(bad("tool", why));
+            }
             if c.pass_depth > 2.0 * safe.pass_depth {
                 warnings.push(format!(
                     "the design holds {} mm/pass for {} on {} — aggressive for surfacing (safe guidance for this bit: {} mm): lower it in the Tool Database if the bit binds or the face chatters",

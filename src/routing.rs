@@ -146,6 +146,27 @@ pub fn is_surfacing_bit(tool: &DesignTool) -> bool {
 /// `Cutting::default`): what a toolpath cuts with when the run leaves a general tool alone.
 pub const HOST_DEFAULTS: SafeCutting = SafeCutting { pass_depth: 1.5, stepover: 0.4, rpm: 18_000.0, feed: 1_000.0, plunge_feed: 300.0 };
 
+/// The stepovers SolidCraft's pocket takes, fractions of the diameter (`feature-routing`'s
+/// `Tool::validate`).
+pub const STEPOVER_RANGE: std::ops::RangeInclusive<f64> = 0.05..=0.95;
+
+/// Why the facing cannot cut at the design's `stepover` for `tool`, or None when it can: a pocket
+/// refuses one outside [`STEPOVER_RANGE`], in words that name neither the tool nor the fix. The
+/// design's number is never changed for it.
+pub fn stepover_refusal(tool: &str, stepover: f64, safe: f64, material: &str) -> Option<String> {
+    let pct = |v: f64| crate::surfacing::round(v * 100.0, 2);
+    (!STEPOVER_RANGE.contains(&stepover)).then(|| {
+        format!(
+            "the design holds a stepover of {}% of the diameter for {tool} on {material}: a facing takes {}% to {}%. Set its Stepover in the Tool Database (Routing tab) to {} ({}% of the diameter), or pick another tool",
+            pct(stepover),
+            pct(*STEPOVER_RANGE.start()),
+            pct(*STEPOVER_RANGE.end()),
+            safe,
+            pct(safe)
+        )
+    })
+}
+
 /// What the run asks `routing.tool.edit` for, or None when it writes nothing: a tool that already
 /// holds cutting data keeps it (the design's numbers govern, and the run never overwrites them —
 /// the owner's rule from CAMCarve/lightbox#3), and a tool that is not a surfacing bit is left
@@ -325,6 +346,19 @@ pub fn job_warnings(length: f64, width: f64, thickness: f64, held: &Value) -> Ve
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_stepover_the_pocket_refuses_is_refused_by_name() {
+        for ok in [0.05, 0.5, 0.95] {
+            assert_eq!(stepover_refusal("Surfacing Tool", ok, 0.5, "MDF"), None, "{ok}");
+        }
+        for no in [0.0, 0.049, 0.951, 1.0, f64::NAN] {
+            assert!(stepover_refusal("Surfacing Tool", no, 0.5, "MDF").is_some(), "{no}");
+        }
+        let why = stepover_refusal("Surfacing Tool", 1.0, 0.5, "MDF").unwrap();
+        assert!(why.contains("100% of the diameter for Surfacing Tool on MDF"), "{why}");
+        assert!(why.contains("5% to 95%") && why.contains("to 0.5 (50% of the diameter)"), "{why}");
+    }
 
     /// A design's tools as `routing.list` holds them: the 1" 3-flute surfacing bit (T1) with one
     /// cutting entry, a 1/8" end mill (T2) with none, and a V-bit that can't surface.
