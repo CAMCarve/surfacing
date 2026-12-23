@@ -5,14 +5,6 @@ on:
     branches: [main]
   pull_request:
 
-env:
-  # The SolidCraft release the plugin is checked against, and the checksum of its Linux
-  # command-line tool, from that release's SHA256SUMS.txt. No release carries the routing
-  # commands yet (the plugin's min_host_version is the routing build's own version until one
-  # does): when the routing release ships, put its version and CLI checksum here.
-  SOLIDCRAFT_VERSION: "0.65.0"
-  SOLIDCRAFT_CLI_SHA256: "REPLACE-WITH-0.65.0-SHA256SUMS-ENTRY"
-
 jobs:
   test:
     name: Tests and clippy
@@ -28,18 +20,12 @@ jobs:
       - run: cargo test
       - run: cargo clippy --all-targets -- -D warnings
 
-  # The on-host job needs a SolidCraft release with the routing commands — none is published
-  # with them yet (0.63.0 through 0.66.0 shipped without; routing.* exists only in the private
-  # routing branch), so it is gated off. Until one ships, package and
-  # check the plugin locally against a routing build:
-  #   ./tools/package.sh
-  #   solidcraft-cli plugin check dist/surfacing
-  #   solidcraft-cli plugin test dist/surfacing.zip
-  # When a release ships: put its version and CLI checksum in `env` above and set `if` below
-  # to true.
+  # The plugin on the host: packaged, checked, and every case in tests/ run. Until a SolidCraft
+  # release has the routing commands, the host is a solidcraft-cli built from
+  # CAMCarve/routing-solidcraft's `routing`, published to CAMCarve/routing's `routing-cli`
+  # pre-release (CAMCarve/routing#126); its COMMIT asset names the commit it was built from.
   plugin:
     name: Package, check and test on SolidCraft
-    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -54,23 +40,16 @@ jobs:
       - name: Package
         run: ./tools/package.sh
 
-      - name: Cache solidcraft-cli
-        id: cli-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/solidcraft-cli
-          key: solidcraft-cli-${{ env.SOLIDCRAFT_VERSION }}-linux-x86_64
-
-      - name: Download solidcraft-cli
-        if: steps.cli-cache.outputs.cache-hit != 'true'
+      - name: solidcraft-cli from routing
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          name="solidcraft-cli-${SOLIDCRAFT_VERSION}-linux-x86_64"
-          curl -fsSL -o "$name.tar.gz" \
-            "https://github.com/tangency-labs/solidcraft/releases/download/v${SOLIDCRAFT_VERSION}/$name.tar.gz"
-          echo "${SOLIDCRAFT_CLI_SHA256}  $name.tar.gz" | sha256sum -c -
-          tar xzf "$name.tar.gz"
-          mkdir -p ~/solidcraft-cli
-          mv "$name/solidcraft-cli" ~/solidcraft-cli/
+          mkdir -p ~/solidcraft-cli && cd ~/solidcraft-cli
+          gh release download routing-cli -R CAMCarve/routing -p solidcraft-cli-linux-x86_64.tar.gz -p SHA256SUMS.txt -p COMMIT
+          sha256sum -c SHA256SUMS.txt
+          tar xzf solidcraft-cli-linux-x86_64.tar.gz --strip-components=1
+          echo "SolidCraft routing at $(cat COMMIT)"
+          ./solidcraft-cli --version
 
       - name: Check the package
         run: ~/solidcraft-cli/solidcraft-cli plugin check dist/surfacing
